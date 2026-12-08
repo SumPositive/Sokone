@@ -14,6 +14,10 @@ final class Product {
     var unit: String
     var listPrice: Int?
     var target: Int?
+    // 次回の価格入力に使う商品ごとの税率
+    var priceTaxRate: Int?
+    // 価格入力で確定した内容量の数値と単位
+    var priceContentData: Data?
     var archived = false
 
     init(name: String, capacity: String = "", unit: String = "g", listPrice: Int? = nil, target: Int? = nil) {
@@ -26,6 +30,18 @@ final class Product {
     }
 
     var packageLabel: String { capacity.isEmpty ? "" : capacity + unit }
+
+    var savedPriceContent: PriceContent? {
+        priceContentData.flatMap { try? JSONDecoder().decode(PriceContent.self, from: $0) }
+    }
+
+    var priceContent: PriceContent? {
+        // 初回は商品情報の容量を使い、以降は価格入力で確定した内容量を優先する
+        if let savedPriceContent { return savedPriceContent }
+        guard let unit = ContentUnit(rawValue: unit) else { return nil }
+        let content = PriceContent(amount: capacity, unit: unit)
+        return content.basisCount == nil ? nil : content
+    }
 }
 
 @Model
@@ -74,15 +90,33 @@ final class PriceRecord {
         inputData = try JSONEncoder().encode(input.selectedInput)
         resultData = try JSONEncoder().encode(result)
         quantity = result.quantity
-        total = result.total
-        effectiveTotal = result.effectiveTotal
+        total = NSDecimalNumber(decimal: result.total).intValue
+        effectiveTotal = NSDecimalNumber(decimal: result.effectiveTotal).intValue
         isDirect = input.mode == .direct
         createdAt = Date()
+        calculationVersion = PriceCalculator.currentVersion
     }
 
     var input: PriceInput? { try? JSONDecoder().decode(PriceInput.self, from: inputData) }
     var result: PriceResult? { try? JSONDecoder().decode(PriceResult.self, from: resultData) }
-    var unitPrice: Decimal { Decimal(effectiveTotal) / Decimal(quantity) }
+    // 保存済みの計算結果から端数込みの金額を読み、旧形式の整数額も使えるようにする
+    var taxInclusiveTotal: Decimal { result?.total ?? Decimal(total) }
+    var taxInclusiveUnitPrice: Decimal { taxInclusiveTotal / Decimal(quantity) }
+
+    func price(for basis: PriceBasis) -> Decimal? {
+        // 内容量がない過去の記録も、1点あたりの比較に使う
+        if basis == .item { return taxInclusiveUnitPrice }
+        return result?.price(for: basis)
+    }
+
+    static func removeExpired(in container: ModelContainer) throws {
+        guard let cutoff = RecordDay.twoYearsBefore(RecordDay.key(.now)) else { return }
+        // 対象レコードを配列に読み込まず、専用のコンテキストで一括削除する
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        try context.delete(model: PriceRecord.self, where: #Predicate { $0.day < cutoff })
+        try context.save()
+    }
 }
 
 // 日付を暦日の整数として保存し、端末のタイムゾーン変更で記録日がずれないようにする
@@ -112,6 +146,11 @@ struct RecordDay {
         return Self.key(utc.date(byAdding: .day, value: days, to: date) ?? date, calendar: utc)
     }
 
+    // 保存期間は日数ではなく、暦の2年で判定する
+    static func twoYearsBefore(_ key: Int) -> Int? {
+        utc.date(byAdding: .year, value: -2, to: date(key, in: utc)).map { Self.key($0, calendar: utc) }
+    }
+
     static func label(_ key: Int) -> String {
         date(key).formatted(.dateTime.year().month().day().locale(.init(identifier: "ja_JP")))
     }
@@ -121,8 +160,8 @@ struct PriceStats {
     let minimum: Decimal?
     let median: Decimal?
 
-    init(_ records: [PriceRecord]) {
-        let prices = records.map(\.unitPrice).sorted()
+    init(_ records: [PriceRecord], basis: PriceBasis = .item) {
+        let prices = records.compactMap { $0.price(for: basis) }.sorted()
         minimum = prices.first
         let middle = prices.count / 2
         if prices.count < 3 {
@@ -134,8 +173,14 @@ struct PriceStats {
         }
     }
 
-    static func before(_ day: Int, in records: [PriceRecord]) -> Self {
+    static func before(_ day: Int, in records: [PriceRecord], basis: PriceBasis = .item) -> Self {
         let start = RecordDay.offset(day, by: -90)
-        return Self(records.filter { start <= $0.day && $0.day < day })
+        return Self(records.filter { start <= $0.day && $0.day < day }, basis: basis)
+    }
+
+    // 店頭での判断には、その日すでに保存した価格も含める
+    static func through(_ day: Int, in records: [PriceRecord], basis: PriceBasis = .item) -> Self {
+        let start = RecordDay.offset(day, by: -89)
+        return Self(records.filter { start <= $0.day && $0.day <= day }, basis: basis)
     }
 }

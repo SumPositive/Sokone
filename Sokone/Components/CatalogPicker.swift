@@ -28,11 +28,13 @@ struct CatalogPicker<Editor: View>: View {
     private enum Destination: Identifiable {
         case add(String)
         case manage
+        case help
 
         var id: Int {
             switch self {
             case .add: 0
             case .manage: 1
+            case .help: 2
             }
         }
     }
@@ -41,27 +43,29 @@ struct CatalogPicker<Editor: View>: View {
     let choices: [CatalogChoice]
     var selected: UUID?
     let onSearchFocus: () -> Void
-    var onAdded: ((UUID) -> Void)?
     let onSelect: (UUID) -> Void
+    /// 名前だけで登録して ID を返す。失敗時は nil（追加画面で入力し直す）
+    let onCreate: (String) -> UUID?
     let editor: (CatalogEditRequest) -> Editor
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var capsuleHeight: CGFloat = 32
     @State private var search = ""
-    @State private var showHelp = false
     @State private var destination: Destination?
     @State private var addedID: UUID?
+    private let addIconName = "plus.circle.fill"
 
     init(title: String, choices: [CatalogChoice], selected: UUID? = nil,
-         onSearchFocus: @escaping () -> Void = {}, onAdded: ((UUID) -> Void)? = nil,
-         onSelect: @escaping (UUID) -> Void, @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
+         onSearchFocus: @escaping () -> Void = {}, onSelect: @escaping (UUID) -> Void,
+         onCreate: @escaping (String) -> UUID?,
+         @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
         self.choices = choices
         self.selected = selected
         self.onSearchFocus = onSearchFocus
-        self.onAdded = onAdded
         self.onSelect = onSelect
+        self.onCreate = onCreate
         self.editor = editor
     }
 
@@ -89,17 +93,14 @@ struct CatalogPicker<Editor: View>: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
-        .alert("\(title)の選び方", isPresented: $showHelp) {
-            Button("閉じる", role: .cancel) {}
-        } message: {
-            Text("検索欄に入力すると候補が絞られます。一致する名前がなければ「追加」を押します。登録した情報は「編集」から変更できます")
-        }
         .sheet(item: $destination, onDismiss: finishAdding) { screen in
             switch screen {
             case .add(let name):
                 editor(CatalogEditRequest(name: name, onSave: { addedID = $0 }))
             case .manage:
                 CatalogManagement(title: title, choices: choices, editor: editor)
+            case .help:
+                HelpTextSheet(text: "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
             }
         }
         .task(id: searchFocused) {
@@ -117,9 +118,13 @@ struct CatalogPicker<Editor: View>: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
             Button {
-                showHelp = true
+                searchFocused = false
+                destination = .help
             } label: {
-                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                Image(systemName: "questionmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(title)の選び方")
@@ -128,7 +133,12 @@ struct CatalogPicker<Editor: View>: View {
                 searchFocused = false
                 destination = .manage
             } label: {
-                Label("編集", systemImage: "square.and.pencil").font(.footnote)
+                // アイコンと文字を近づけて一つのボタンとして表示する
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.pencil")
+                    Text("編集")
+                }
+                .font(.footnote)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("\(title)を編集")
@@ -145,16 +155,13 @@ struct CatalogPicker<Editor: View>: View {
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .submitLabel(.search)
+                .submitLabel(.done)
                 .focused($searchFocused)
-                .onSubmit { searchFocused = false }
+                .onSubmit(submit)
                 .accessibilityLabel("\(title)を探して無ければ追加")
             if canAdd {
-                Button {
-                    searchFocused = false
-                    destination = .add(clean(search))
-                } label: {
-                    Label("追加", systemImage: "plus.circle.fill")
+                Button(action: add) {
+                    Label("追加", systemImage: addIconName)
                         .font(.subheadline.weight(.semibold))
                         .fixedSize()
                 }
@@ -176,7 +183,16 @@ struct CatalogPicker<Editor: View>: View {
     private func candidates(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
         Group {
             if visible.isEmpty {
-                if !canAdd {
+                // 追加ボタンと同じアイコンを案内文に埋め込む
+                if canAdd {
+                    let addIcon = Text(Image(systemName: addIconName)).foregroundColor(.accentColor)
+                    Text("\(addIcon)をタップすれば追加できます")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .accessibilityLabel("追加ボタンをタップすれば追加できます")
+                } else {
                     Text("名前を入力すると\(title)を追加できます")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -195,11 +211,36 @@ struct CatalogPicker<Editor: View>: View {
         .frame(maxWidth: .infinity, minHeight: searchFocused ? 2 * max(44, capsuleHeight) + 8 : nil, alignment: .topLeading)
     }
 
+    /// 改行キー: 同名か候補1件なら選び、候補が無いか2件以上なら名前だけで追加する
+    private func submit() {
+        searchFocused = false
+        guard !keyword.isEmpty else { return }
+        let available = available
+        let visible = available.filter { searchKey($0.name).contains(keyword) || searchKey($0.detail).contains(keyword) }
+        if let choice = available.first(where: { searchKey($0.name) == keyword }) ?? (visible.count == 1 ? visible.first : nil) {
+            onSelect(choice.id)
+        } else if canAdd {
+            add()
+        }
+    }
+
+    /// 詳細は入力せず名前だけで即保存して選ぶ。16字を超えるなど保存できないときは追加画面を開く
+    private func add() {
+        searchFocused = false
+        let name = clean(search)
+        if (1...16).contains(name.count), let id = onCreate(name) {
+            search = ""
+            onSelect(id)
+        } else {
+            destination = .add(name)
+        }
+    }
+
     private func finishAdding() {
         guard let addedID else { return }
         self.addedID = nil
         search = ""
-        (onAdded ?? onSelect)(addedID)
+        onSelect(addedID)
     }
 }
 

@@ -14,19 +14,42 @@ extension Store {
     var choice: CatalogChoice { CatalogChoice(id: id, name: name, detail: address, archived: archived) }
 }
 
+extension ModelContext {
+    /// 新しい商品・店舗を保存する。失敗したら取り消して false
+    func saveNew(_ item: some PersistentModel) -> Bool {
+        insert(item)
+        do {
+            try save()
+            return true
+        } catch {
+            rollback()
+            return false
+        }
+    }
+}
+
 struct CatalogHome: View {
+    @Environment(\.modelContext) private var context
     @Query(sort: \Product.name) private var products: [Product]
-    @Query(sort: \Store.name) private var stores: [Store]
-    @State private var showRecord = false
-    @State private var productPath: [UUID] = []
-    @State private var editedStore: Store?
+    @State private var path = NavigationPath()
 
     var body: some View {
-        TabView {
-            NavigationStack(path: $productPath) {
+        VStack(spacing: 0) {
+            // タイトルと広告を遷移の外に置き、同じ広告を表示し続ける
+            Text("底値メモ")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityAddTraits(.isHeader)
+            HomeAdBanner()
+
+            NavigationStack(path: $path) {
                 Form {
-                    CatalogPicker(title: "商品", choices: products.map(\.choice), onSelect: { productPath.append($0) }) { request in
-                        // 一覧と価格記録で同じ商品編集画面を使う
+                    CatalogPicker(title: "商品", choices: products.map(\.choice), onSelect: { path.append($0) },
+                                  onCreate: { name in
+                                      let item = Product(name: name)
+                                      return context.saveNew(item) ? item.id : nil
+                                  }) { request in
                         ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name) {
                             request.onSave($0.id)
                         }
@@ -39,42 +62,17 @@ struct CatalogHome: View {
                         }
                     }
                 }
-                .navigationTitle("底値メモ")
                 .navigationDestination(for: UUID.self) { id in
                     if let product = products.first(where: { $0.id == id }) {
-                        ProductDetail(product: product)
+                        ProductDetail(product: product, path: $path)
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("価格を記録", systemImage: "plus") { showRecord = true }
-                    }
-                }
-                .sheet(isPresented: $showRecord) { PriceEditor() }
+                .navigationTitle("商品一覧")
+                .toolbar(.hidden, for: .navigationBar)
             }
-            .tabItem { Label("商品", systemImage: "tag") }
-
-            NavigationStack {
-                Form {
-                    // 追加した店舗は一覧で確認でき、既存のカプセルをタップすると編集に進む
-                    CatalogPicker(title: "店舗", choices: stores.map(\.choice), onAdded: { _ in }, onSelect: { id in
-                        editedStore = stores.first { $0.id == id }
-                    }) { request in
-                        StoreEditor(store: stores.first { $0.id == request.choice?.id }, name: request.name) { request.onSave($0.id) }
-                    }
-                    if stores.contains(where: \.archived) {
-                        Section("アーカイブ済み") {
-                            ForEach(stores.filter(\.archived)) { store in
-                                Button(store.name) { editedStore = store }
-                            }
-                        }
-                    }
-                }
-                .navigationTitle("店舗")
-                .sheet(item: $editedStore) { StoreEditor(store: $0) }
-            }
-            .tabItem { Label("店舗", systemImage: "storefront") }
+            .clipped()
         }
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 }
 
@@ -117,7 +115,7 @@ struct ProductEditor: View {
                         Button("買う目安を解除", role: .destructive) { target = "" }
                     }
                 } footer: {
-                    Text("1点あたりの実質価格が設定額以下なら「買いどき」と表示します")
+                    Text("1点あたりの税込支払額が設定額以下なら「買いどき」と表示します")
                 }
                 if product != nil {
                     Section { Toggle("アーカイブ", isOn: $archived) }

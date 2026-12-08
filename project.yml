@@ -6,17 +6,28 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+packages:
+  GoogleMobileAds:
+    url: https://github.com/googleads/swift-package-manager-google-mobile-ads.git
+    from: "13.13.0"
 targets:
   Sokone:
     type: application
     platform: iOS
     sources:
       - Sokone
+    dependencies:
+      - package: GoogleMobileAds
+        product: GoogleMobileAds
     info:
       path: AppInfo.plist
       properties:
         CFBundleDisplayName: 底値メモ
         AppStoreID: "6844071227"
+        GADApplicationIdentifier: $(ADMOB_APP_ID)
+        SokoneBannerAdUnitID: $(ADMOB_BANNER_UNIT_ID)
+        SKAdNetworkItems:
+          - SKAdNetworkIdentifier: cstr6suwn9.skadnetwork
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSceneManifest:
@@ -40,6 +51,8 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ADMOB_APP_ID: "ca-app-pub-3940256099942544~1458002511"
+        ADMOB_BANNER_UNIT_ID: ""
 schemes:
   Sokone:
     build:
