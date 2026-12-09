@@ -5,6 +5,205 @@
 
 import SwiftUI
 
+extension View {
+    /// 店名・商品名は折り返さず省略もせず、1行に収まるまで文字を縮める
+    func oneLineName() -> some View {
+        lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
+    }
+}
+
+/// 店名・商品名の入力欄。長い名前は欄の幅に収まるまで文字を縮め、1行で全体を見せる
+struct OneLineNameField: View {
+    let title: String
+    @Binding var text: String
+    var prompt: Text?
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @State private var available: CGFloat = 0
+    @State private var natural: CGFloat = 0
+
+    var body: some View {
+        let scale = 0 < available && available < natural ? max(0.5, available / natural) : 1
+        TextField(title, text: $text, prompt: prompt)
+            .font(.system(size: bodySize * scale))
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+            // 元の大きさで書いたときの幅を測り、欄の幅との比で縮める
+            .background(alignment: .leading) {
+                Text(text)
+                    .font(.system(size: bodySize))
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width + 4 } action: { natural = $0 }
+            }
+    }
+}
+
+/// 金額を表示用の Text にする。小数部だけ周りの文字より一回り小さくする（例: 1,128.6円 の「.6」）
+func yenText(_ value: Decimal) -> Text { decimalText(yen(value)) }
+
+/// 文字列中の数字の小数部（「.」とそれに続く数字）だけを一回り小さくした Text にする
+func decimalText(_ string: String) -> Text {
+    var result = Text(verbatim: "")
+    var plain = ""
+    var index = string.startIndex
+    while index < string.endIndex {
+        let character = string[index]
+        let next = string.index(after: index)
+        // 数字に挟まれた「.」から、続く数字の終わりまでを小数部とみなす
+        if character == ".", next < string.endIndex, string[next].isNumber,
+           let previous = plain.last, previous.isNumber {
+            var end = next
+            while end < string.endIndex, string[end].isNumber { end = string.index(after: end) }
+            result = result + Text(verbatim: plain) + Text(verbatim: String(string[index..<end])).textScale(.secondary)
+            plain = ""
+            index = end
+        } else {
+            plain.append(character)
+            index = next
+        }
+    }
+    return result + Text(verbatim: plain)
+}
+
+func yenText(_ value: Int) -> Text { yenText(Decimal(value)) }
+
+// 商品・タグ・店舗のパネル見出しを同じ書式で表示する
+func panelHeading(_ title: LocalizedStringKey) -> some View {
+    Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        .accessibilityAddTraits(.isHeader)
+}
+
+// 編集画面で戻る矢印と、変更を破棄する二段階の操作を共通化する
+struct EditorNavigation: ViewModifier {
+    let title: LocalizedStringKey
+    let hasChanges: Bool
+    var showsCloseButton = false
+    let canSave: Bool
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    @State private var isDiscardArmed = false
+    @State private var resetTask: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(isDiscardArmed ? LocalizedStringKey("") : title)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(hasChanges)
+            .interactiveDismissDisabled(hasChanges)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if hasChanges {
+                        Button(action: handleCancel) {
+                            Text(isDiscardArmed ? "保存せずに閉じる" : "キャンセル")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.horizontal, isDiscardArmed ? 16 : 0)
+                        }
+                        .tint(isDiscardArmed ? .red : .accentColor)
+                    } else if showsCloseButton {
+                        Button(action: onCancel) {
+                            Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                                .imageScale(.large).symbolRenderingMode(.hierarchical)
+                        }
+                    }
+                }
+                if !isDiscardArmed {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存", action: onSave).disabled(!canSave)
+                    }
+                }
+            }
+            .background {
+                if isDiscardArmed { EditorDiscardTapObserver(onTap: disarmDiscard) }
+            }
+            .onChange(of: hasChanges) { _, changed in if !changed { disarmDiscard() } }
+            .onDisappear(perform: disarmDiscard)
+    }
+
+    private func handleCancel() {
+        if isDiscardArmed {
+            resetTask?.cancel()
+            onCancel()
+        } else {
+            // クレメモと同じく、2秒間だけ破棄を確定できるようにする
+            withAnimation(.easeInOut(duration: 0.15)) { isDiscardArmed = true }
+            resetTask = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                disarmDiscard()
+            }
+        }
+    }
+
+    private func disarmDiscard() {
+        resetTask?.cancel()
+        resetTask = nil
+        guard isDiscardArmed else { return }
+        withAnimation(.easeInOut(duration: 0.15)) { isDiscardArmed = false }
+    }
+}
+
+// 画面内の通常操作を妨げず、破棄ボタン以外のタップで確認を解除する
+private struct EditorDiscardTapObserver: UIViewRepresentable {
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> TapView {
+        let view = TapView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: TapView, context: Context) {
+        view.onTap = onTap
+    }
+
+    static func dismantleUIView(_ view: TapView, coordinator: ()) {
+        view.removeObserver()
+    }
+
+    final class TapView: UIView, UIGestureRecognizerDelegate {
+        var onTap: () -> Void = {}
+        private var observer: UITapGestureRecognizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            removeObserver()
+            guard let window else { return }
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesBegan = false
+            tap.delaysTouchesEnded = false
+            tap.delegate = self
+            window.addGestureRecognizer(tap)
+            observer = tap
+        }
+
+        func removeObserver() {
+            if let observer { observer.view?.removeGestureRecognizer(observer) }
+            observer = nil
+        }
+
+        @objc private func tapped() {
+            // タップ先のボタン処理が終わってから確認を解除する
+            DispatchQueue.main.async { [weak self] in self?.onTap() }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var view = touch.view
+            while let current = view {
+                if current is UINavigationBar || current is UIToolbar { return false }
+                view = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+}
+
 struct NumberField: View {
     let title: String
     @Binding var value: String

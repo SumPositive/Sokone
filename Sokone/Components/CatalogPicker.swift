@@ -42,6 +42,7 @@ struct CatalogPicker<Editor: View>: View {
     let title: String
     let choices: [CatalogChoice]
     var selected: UUID?
+    private let compact: Bool
     let onSearchFocus: () -> Void
     let onSelect: (UUID) -> Void
     /// 名前だけで登録して ID を返す。失敗時は nil（追加画面で入力し直す）
@@ -56,13 +57,14 @@ struct CatalogPicker<Editor: View>: View {
     @State private var addedID: UUID?
     private let addIconName = "plus.circle.fill"
 
-    init(title: String, choices: [CatalogChoice], selected: UUID? = nil,
+    init(title: String, choices: [CatalogChoice], selected: UUID? = nil, compact: Bool = false,
          onSearchFocus: @escaping () -> Void = {}, onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping (String) -> UUID?,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
         self.choices = choices
         self.selected = selected
+        self.compact = compact
         self.onSearchFocus = onSearchFocus
         self.onSelect = onSelect
         self.onCreate = onCreate
@@ -72,6 +74,10 @@ struct CatalogPicker<Editor: View>: View {
     private var available: [CatalogChoice] { choices.filter { !$0.archived || $0.id == selected } }
     private var keyword: String { searchKey(search) }
     private var canAdd: Bool { !keyword.isEmpty && !available.contains { searchKey($0.name) == keyword } }
+    // タグのタップ領域を保ち、編集用の店舗パネルではタグの行間を詰める
+    private var candidateRowSpacing: CGFloat { compact ? 2 : 8 }
+    // 詰めた表示ではカプセルのタップ範囲の高さも少し抑え、行の間を狭くする
+    private var capsuleMinHeight: CGFloat { compact ? 36 : 44 }
 
     var body: some View {
         let available = available
@@ -79,13 +85,14 @@ struct CatalogPicker<Editor: View>: View {
             keyword.isEmpty || searchKey(choice.name).contains(keyword) || searchKey(choice.detail).contains(keyword)
         }
         Section {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: compact ? 2 : 4) {
                 heading
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: compact ? 4 : 10) {
                     searchBar
                     candidates(visible, in: available)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, compact ? 6 : 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 14))
             }
@@ -115,8 +122,7 @@ struct CatalogPicker<Editor: View>: View {
 
     private var heading: some View {
         HStack(spacing: 7) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
+            panelHeading(LocalizedStringKey(title))
             Button {
                 searchFocused = false
                 destination = .help
@@ -147,37 +153,11 @@ struct CatalogPicker<Editor: View>: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("探して無ければ追加", text: $search)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.done)
-                .focused($searchFocused)
-                .onSubmit(submit)
-                .accessibilityLabel("\(title)を探して無ければ追加")
-            if canAdd {
-                Button(action: add) {
-                    Label("追加", systemImage: addIconName)
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize()
-                }
-                .buttonStyle(.borderless)
-            }
-            if !search.isEmpty {
-                Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("検索を消去")
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        // 商品・タグと同じ検索欄を使い、Enterによる既存候補の選択は引き継ぐ
+        CatalogSearchBar(text: $search, focused: $searchFocused, searchLabel: "\(title)を探して無ければ追加",
+                         addLabel: "\(title)を追加", canAdd: canAdd, onSubmit: submit, onAdd: add)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
     }
 
     private func candidates(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
@@ -197,9 +177,10 @@ struct CatalogPicker<Editor: View>: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else {
-                AZFlowLayout(spacing: 8, rowSpacing: 8, alignment: .leading, packToFill: true) {
+                AZFlowLayout(spacing: 8, rowSpacing: candidateRowSpacing, alignment: .leading, packToFill: true) {
                     ForEach(visible) { choice in
-                        CatalogCapsule(title: choice.label(in: available), selected: choice.id == selected) {
+                        CatalogCapsule(title: choice.label(in: available), selected: choice.id == selected,
+                                       minHeight: capsuleMinHeight) {
                             searchFocused = false
                             onSelect(choice.id)
                         }
@@ -208,10 +189,12 @@ struct CatalogPicker<Editor: View>: View {
             }
         }
         // 絞り込みで候補が減っても、入力中は2行分の高さを確保する
-        .frame(maxWidth: .infinity, minHeight: searchFocused ? 2 * max(44, capsuleHeight) + 8 : nil, alignment: .topLeading)
+        .frame(maxWidth: .infinity,
+               minHeight: searchFocused ? 2 * max(capsuleMinHeight, capsuleHeight) + candidateRowSpacing : nil,
+               alignment: .topLeading)
     }
 
-    /// 改行キー: 同名か候補1件なら選び、候補が無いか2件以上なら名前だけで追加する
+    // 改行キーでは同名または候補1件の既存項目だけを選ぶ
     private func submit() {
         searchFocused = false
         guard !keyword.isEmpty else { return }
@@ -219,8 +202,6 @@ struct CatalogPicker<Editor: View>: View {
         let visible = available.filter { searchKey($0.name).contains(keyword) || searchKey($0.detail).contains(keyword) }
         if let choice = available.first(where: { searchKey($0.name) == keyword }) ?? (visible.count == 1 ? visible.first : nil) {
             onSelect(choice.id)
-        } else if canAdd {
-            add()
         }
     }
 
@@ -244,9 +225,12 @@ struct CatalogPicker<Editor: View>: View {
     }
 }
 
-private struct CatalogCapsule: View {
+// 商品・店舗の選択と商品タグの選択で同じカプセルを使う
+struct CatalogCapsule: View {
     let title: String
     let selected: Bool
+    var muted = false
+    var minHeight: CGFloat = 44
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -255,17 +239,21 @@ private struct CatalogCapsule: View {
     }
 
     var body: some View {
+        // 一覧の特殊な絞り込みは薄字にし、選択中は背景と枠で示す
+        let foreground: Color = muted ? .secondary : (selected ? (colorScheme == .dark ? .black : .white) : .primary)
+        let fill: Color = selected ? (muted ? Color(uiColor: .tertiarySystemFill) : lavender) : Color(uiColor: .systemBackground)
+        let border: Color = muted ? .secondary : lavender
         Button(action: action) {
             Text(title)
                 .font(.subheadline)
-                .lineLimit(1)
-                .foregroundStyle(selected ? (colorScheme == .dark ? Color.black : .white) : Color.primary)
+                .oneLineName()
+                .foregroundStyle(foreground)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(selected ? lavender : Color(uiColor: .systemBackground), in: Capsule())
-                .overlay { Capsule().strokeBorder(lavender.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }
+                .background(fill, in: Capsule())
+                .overlay { Capsule().strokeBorder(border.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }
                 // 文字の幅は変えず、描画の外側までタップできるようにする
-                .frame(minHeight: 44)
+                .frame(minHeight: minHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -293,11 +281,11 @@ private struct CatalogManagement<Editor: View>: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(choice.name).foregroundStyle(.primary)
+                                Text(choice.name).foregroundStyle(.primary).oneLineName()
                                 if !choice.detail.isEmpty { Text(choice.detail).font(.footnote).foregroundStyle(.secondary) }
                             }
                             Spacer()
-                            if choice.archived { Image(systemName: "archivebox").accessibilityLabel("アーカイブ済み") }
+                            if choice.archived { Image(systemName: "archivebox").accessibilityLabel("アーカイブ（非表示）") }
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())

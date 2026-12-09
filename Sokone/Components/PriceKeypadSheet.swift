@@ -9,6 +9,9 @@ struct PriceKeypadField: View {
     @Binding var input: PriceInput
     @Binding var calculationVersion: Int
     var showsPaymentTotal = false
+    // 仮入力と買い値の記録で、同じ支払額欄にそれぞれの画面名を使う
+    var paymentTitle: LocalizedStringKey = "今日の価格（支払額）"
+    var sheetTitle: LocalizedStringKey = "今日の価格"
     let onConfirm: () -> Void
     @AppStorage("priceKeypadTaxBasis") private var preferredTaxBasis: TaxBasis = .excluding
     @State private var showing = false
@@ -20,7 +23,7 @@ struct PriceKeypadField: View {
         let amount: String?
         if showsPaymentTotal {
             // 比較画面では値札の金額ではなく、計算後の税込支払額を表示する
-            title = "今日の価格（支払額）"
+            title = paymentTitle
             amount = (try? PriceCalculator.calculate(input, version: calculationVersion)).map { yen($0.total) }
         } else {
             title = direct ? "支払額（税込）" : "表示価格（\(input.tax.rawValue)）"
@@ -30,7 +33,7 @@ struct PriceKeypadField: View {
             showing = true
         } label: {
             LabeledContent(title) {
-                Text(amount ?? "入力 円")
+                (amount.map(decimalText) ?? Text("入力 円"))
                     .monospacedDigit()
                     .foregroundStyle(amount == nil ? Color.secondary : Color.accentColor)
             }
@@ -40,7 +43,7 @@ struct PriceKeypadField: View {
         .buttonStyle(.plain)
         .sheet(isPresented: $showing) {
             let initial = initialSheetInput
-            PriceKeypadSheet(input: initial, calculationVersion: calculationVersion) { draft in
+            PriceKeypadSheet(input: initial, calculationVersion: calculationVersion, title: sheetTitle) { draft in
                 // 税区分は全商品で共有する
                 if draft.mode == .automatic && draft.tax != initial.tax {
                     preferredTaxBasis = draft.tax
@@ -157,10 +160,10 @@ private struct PriceKeypadSheet: View {
     private enum Field: String, CaseIterable {
         case price = "表示価格"
         case points = "ポイント値引き"
-        case reduction = "金額値引き"
+        case reduction = "値引き（金額やポイント）"
         case discount = "％値引き"
         case taxRate = "税率"
-        case payment = "支払額（税込）"
+        case payment = "実質価格（税込）"
         case contentAmount = "内容量"
 
         var step: PriceCalculationStep? {
@@ -174,6 +177,15 @@ private struct PriceKeypadSheet: View {
         }
 
         var kind: AdjustmentKind? { step?.kind }
+
+        /// 行の表示名。補足の括弧書きは一回り小さくする
+        var title: Text {
+            switch self {
+            case .reduction: Text("値引き") + Text("（金額やポイント）").textScale(.secondary)
+            case .payment: Text("実質価格") + Text("（税込）").textScale(.secondary)
+            default: Text(LocalizedStringKey(rawValue))
+            }
+        }
 
         // 税率と値引率はそれぞれの上限、金額と内容量は共通の上限を使う
         var maximumInput: Decimal {
@@ -195,10 +207,11 @@ private struct PriceKeypadSheet: View {
     @State private var dropTarget: Field?
     @State private var showingHelp = false
     @State private var inputRowsHeight: CGFloat = 0
+    private let title: LocalizedStringKey
     let onConfirm: (PriceInput) -> Void
 
-    init(input: PriceInput, calculationVersion: Int, onConfirm: @escaping (PriceInput) -> Void) {
-        // キャンセル時は比較画面の入力をそのまま残す
+    init(input: PriceInput, calculationVersion: Int, title: LocalizedStringKey, onConfirm: @escaping (PriceInput) -> Void) {
+        // 呼び出し元の見出しを使い、キャンセル時は元の入力を残す
         var draft = input
         draft.updateCalculationRules(from: calculationVersion)
         draft.taxOverride = nil
@@ -206,11 +219,14 @@ private struct PriceKeypadSheet: View {
         _taxRateInput = State(initialValue: input.mode == .direct ? "" : String(input.rate))
         _content = State(initialValue: input.content ?? PriceContent())
         _selected = State(initialValue: input.mode == .direct ? .payment : .price)
+        self.title = title
         self.onConfirm = onConfirm
     }
 
     private var calculationRows: [Field] {
+        // ポイント値引きは「値引き（金額やポイント）」にまとめた。値が入った旧記録だけ行を残す
         draft.keypadCalculationOrder.compactMap { step in Field.allCases.first { $0.step == step } }
+            .filter { $0 != .points || !value(for: .points).isEmpty }
     }
 
     private var fields: [Field] {
@@ -290,7 +306,7 @@ private struct PriceKeypadSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, PriceKeypadLayout.verticalPadding)
             }
-            .navigationTitle("今日の価格")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
@@ -480,8 +496,9 @@ private struct PriceKeypadSheet: View {
             select(field)
         } label: {
             priceInputRow {
-                calculationLabel(LocalizedStringKey(field.rawValue), symbol: "minus")
-                if let discount {
+                calculationLabel(field.title, symbol: "minus")
+                // ％値引きの行だけ中央に率を表示する
+                if field == .discount {
                     inputValue(value, active: active)
                 }
                 inputValue(discount ?? value, active: discount == nil && active,
@@ -501,13 +518,17 @@ private struct PriceKeypadSheet: View {
 
     // 値引き・税・支払額の記号は同じ色と太さで揃える
     private func calculationLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        calculationLabel(Text(title), symbol: symbol)
+    }
+
+    private func calculationLabel(_ title: Text, symbol: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 18)
                 .accessibilityHidden(true)
-            Text(title)
+            title.lineLimit(1).minimumScaleFactor(0.7)
         }
     }
 
@@ -554,7 +575,7 @@ private struct PriceKeypadSheet: View {
     private func inputValue(_ value: String, active: Bool, hasAmount: Bool = false) -> some View {
         // 入力先だけを強調し、選択状態が変わっても数値の位置を保つ
         let color: Color = active ? .black : (hasAmount ? .primary : .secondary)
-        return Text(value)
+        return decimalText(value)
             .monospacedDigit()
             .foregroundStyle(color)
             .padding(.horizontal, 8)
@@ -568,12 +589,14 @@ private struct PriceKeypadSheet: View {
         let entered = yenInput(value(for: .payment)).map { yen($0) }
         // 直接入力を始めるまでは、選択中も計算済みの支払額を表示する
         let amount = (active ? entered ?? total : total) ?? "—"
+        // 旧記録の直接入力では、編集している額がポイント払い後の残額であることを示す
+        let title: Text = active && isDirect && draft.directAfterPoints ? Text("ポイント払い後") : Field.payment.title
         // 計算結果と確定した税込額の入力を同じ行に置く
         return Button {
             select(.payment)
         } label: {
             priceInputRow {
-                calculationLabel("支払額（税込）", symbol: "equal")
+                calculationLabel(title, symbol: "equal")
                 inputValue(amount, active: active, hasAmount: entered != nil || total != nil)
                     .font(.title2.bold())
             }
@@ -583,7 +606,7 @@ private struct PriceKeypadSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Field.payment.rawValue)
+        .accessibilityLabel(title)
         .accessibilityValue(amount)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -616,7 +639,7 @@ private struct PriceKeypadSheet: View {
             // 換算価格は入力前から文字だけで表示する
             priceInputRow {
                 Text(basis.label)
-                Text(price.map { yen($0) } ?? "—")
+                (price.map { yenText($0) } ?? Text(verbatim: "—"))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }

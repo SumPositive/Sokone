@@ -1,6 +1,6 @@
 //
 //  ホームの広告帯
-//  広告の受信に成功したときだけタイトルの下に表示する
+//  タイトルの下に広告の枠を常に確保し、受信に成功したら中に表示する
 //
 
 @preconcurrency import GoogleMobileAds
@@ -17,22 +17,23 @@ struct HomeAdBanner: View {
                 Color.clear.frame(height: 0)
             }
             .frame(maxWidth: .infinity)
-            .background {
-                if hasAd { Color(uiColor: .tertiarySystemFill) }
-            }
+            // 読み込み前から広告の枠を確保し、表示されたときに画面がずれないようにする
+            .background(Color(uiColor: .tertiarySystemFill))
             .overlay(alignment: .bottom) {
-                if hasAd { Divider().accessibilityHidden(true) }
+                Divider().accessibilityHidden(true)
             }
         }
     }
 
     private func banner(adUnitID: String) -> some View {
         BannerHost(adUnitID: adUnitID) { hasAd = true }
-            .frame(width: 320, height: hasAd ? 50 : 0)
-            .clipped()
+            .frame(width: 320, height: 50)
+            .opacity(hasAd ? 1 : 0)
             .allowsHitTesting(hasAd)
             .accessibilityHidden(!hasAd)
-            .padding(.vertical, hasAd ? 16 : 0)
+            // 上は見出しの文字だけでタップできる物がないため余白なし。
+            // 下は戻る・保存などのボタンに近いため、誤タップ防止に16ptを保つ
+            .padding(.bottom, 16)
     }
 }
 

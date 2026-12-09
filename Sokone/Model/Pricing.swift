@@ -75,7 +75,7 @@ enum AdjustmentKind: String, CaseIterable, Codable {
     // 保存済みの種類の値を保ったまま、画面の名称を変える
     var label: String {
         switch self {
-        case .amount: "金額値引き"
+        case .amount: "値引き（金額やポイント）"
         case .percentage: "％値引き"
         case .discountAmount: "割引額（円）"
         default: rawValue

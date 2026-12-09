@@ -7,6 +7,14 @@ import SwiftData
 import SwiftUI
 
 struct PriceEditor<AdditionalContent: View>: View {
+    private struct Draft: Equatable {
+        let storeID: UUID?
+        let day: Int
+        let wasPurchased: Bool
+        let input: PriceInput
+        let calculationVersion: Int
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,36 +23,47 @@ struct PriceEditor<AdditionalContent: View>: View {
     @Query private var records: [PriceRecord]
     private let newProduct: Product?
     private let record: PriceRecord?
+    private let recordsPurchase: Bool
     private let comparisonBasis: PriceBasis
     private let onRecordSaved: (PriceRecord) -> Void
     private let additionalContent: () -> AdditionalContent
-    @State private var productID: UUID?
+    // 記録を編集しても、紐づく商品は変更しない
+    private let productID: UUID?
     @State private var storeID: UUID?
     @State private var date: Date
     @State private var input: PriceInput
     @State private var error: String?
+    @State private var confirmingRecordDeletion = false
     @State private var celebrated = false
     @State private var celebration = 0
     @State private var showSparkles = false
-    @State private var calculating = false
-    @State private var showingOptions = false
     @State private var preparingRecord = false
     @State private var didSave = false
+    @State private var wasPurchased: Bool
     @State private var calculationVersion: Int
+    @State private var initialDraft: Draft
 
     init(product: Product? = nil, priorStore: Store? = nil, priorRate: Int? = nil, record: PriceRecord? = nil,
-         comparisonBasis: PriceBasis = .item,
+         comparisonBasis: PriceBasis = .item, recordsPurchase: Bool = false,
          onRecordSaved: @escaping (PriceRecord) -> Void = { _ in },
          @ViewBuilder additionalContent: @escaping () -> AdditionalContent) {
         newProduct = record == nil ? product : nil
         self.record = record
+        self.recordsPurchase = recordsPurchase
         self.comparisonBasis = comparisonBasis
         self.onRecordSaved = onRecordSaved
         self.additionalContent = additionalContent
-        _productID = State(initialValue: record?.productID ?? product?.id)
-        _storeID = State(initialValue: record?.storeID ?? priorStore?.id)
-        _date = State(initialValue: record.map { RecordDay.date($0.day) } ?? .now)
-        _calculationVersion = State(initialValue: record?.calculationVersion ?? PriceCalculator.currentVersion)
+        let productID = record?.productID ?? product?.id
+        let storeID = record?.storeID ?? priorStore?.id
+        let date = record.map { RecordDay.date($0.day) } ?? .now
+        // 新しい記録は「記録だけ」から始める
+        let wasPurchased = record?.wasPurchased ?? false
+        let version = record?.calculationVersion ?? PriceCalculator.currentVersion
+        self.productID = productID
+        _storeID = State(initialValue: storeID)
+        _date = State(initialValue: date)
+        _wasPurchased = State(initialValue: wasPurchased)
+        _calculationVersion = State(initialValue: version)
         if record == nil, let product {
             // 一覧から開いたときは、選んだ商品の履歴だけを読み込む
             let id = product.id
@@ -57,7 +76,10 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
         // 保存済みの税率がない商品では、その商品の直近の自動計算を使う
         if let rate = product?.priceTaxRate ?? priorRate { initial.rate = rate }
-        _input = State(initialValue: record?.input ?? initial)
+        let initialInput = record?.input ?? initial
+        _input = State(initialValue: initialInput)
+        _initialDraft = State(initialValue: Draft(storeID: storeID, day: RecordDay.key(date),
+                                                 wasPurchased: wasPurchased, input: initialInput, calculationVersion: version))
     }
 
     // 編集前から参照している項目は、アーカイブ後も履歴から開ける
@@ -69,8 +91,9 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
     private func comparison(for basis: PriceBasis = .item) -> PriceStats {
         let comparable = records.filter { $0.productID == productID && $0.id != record?.id }
-        if isEstimate {
-            return PriceStats.through(RecordDay.key(preparingRecord ? date : .now), in: comparable, basis: basis)
+        if record == nil {
+            let comparisonDate = isEstimate && !preparingRecord ? Date.now : date
+            return PriceStats.through(RecordDay.key(comparisonDate), in: comparable, basis: basis)
         }
         return PriceStats.before(RecordDay.key(date), in: comparable, basis: basis)
     }
@@ -79,7 +102,18 @@ struct PriceEditor<AdditionalContent: View>: View {
         records.filter { $0.productID == productID && $0.id != record?.id && $0.price(for: comparisonBasis) != nil }
             .max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
     }
-    private var isEstimate: Bool { record == nil }
+    private var isEstimate: Bool { record == nil && !recordsPurchase }
+
+    private var recordRowInsets: EdgeInsets? {
+        // 新しい記録と記録の編集では、標準の行高を保ちながら上下の余白を減らす
+        isEstimate ? nil : EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
+    }
+
+    private func buySignalBasis(for result: PriceResult) -> PriceBasis {
+        // 選んだ比較単位で判定し、換算できない入力は1点あたりで比較する
+        result.contentBasis == comparisonBasis ? comparisonBasis : .item
+    }
+
     private var preview: Result<PriceResult, Error> {
         Result {
             let result = try PriceCalculator.calculate(input, version: calculationVersion)
@@ -93,20 +127,21 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var hasPrice: Bool { !clean(input.mode == .automatic ? input.price : input.directPrice).isEmpty }
     private var canSave: Bool { product != nil && store != nil && (try? preview.get()) != nil }
 
+    private var hasChanges: Bool {
+        // 画面を開いた時点の入力と比較し、変更を元に戻したら標準の戻る矢印に戻す
+        Draft(storeID: storeID, day: RecordDay.key(date), wasPurchased: wasPurchased,
+              input: input, calculationVersion: calculationVersion) != initialDraft
+    }
+
     @ViewBuilder
     var body: some View {
         if isEstimate {
             form
         } else {
             form
-                .navigationTitle("価格を編集")
-                .navigationBarTitleDisplayMode(.inline)
-                .navigationBarBackButtonHidden()
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button("キャンセル") { dismiss() } }
-                    ToolbarItem(placement: .topBarTrailing) { Button("保存", action: save).disabled(!canSave) }
-                }
+                .modifier(EditorNavigation(title: record == nil ? "新しい記録" : "記録を編集",
+                                           hasChanges: hasChanges, canSave: canSave,
+                                           onCancel: { dismiss() }, onSave: save))
         }
     }
 
@@ -117,7 +152,12 @@ struct PriceEditor<AdditionalContent: View>: View {
                     estimateSection
                     if hasPrice { resultSection.id("price-result") }
                     if preparingRecord {
-                        Section("記録情報") { datePicker.id("record-details") }
+                        Section {
+                            datePicker.id("record-details")
+                            Toggle("買いました", isOn: $wasPurchased)
+                        } header: {
+                            panelHeading("記録情報")
+                        }
                         storePicker(scroll)
                         Section {
                             Button("保存", action: save).disabled(!canSave)
@@ -128,29 +168,69 @@ struct PriceEditor<AdditionalContent: View>: View {
                         }
                     }
                 } else {
-                    Section { datePicker }
-                    CatalogPicker(title: "商品", choices: products.map(\.choice), selected: product?.id,
-                                  onSearchFocus: { scroll.scrollTo("商品", anchor: .top) }, onSelect: { productID = $0 },
-                                  onCreate: { name in
-                                      let item = Product(name: name)
-                                      return context.saveNew(item) ? item.id : nil
-                                  }) { request in
-                        ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name) {
-                            request.onSave($0.id)
+                    // 新規と編集で同じパネルを使い、商品名は日付の上に固定表示する
+                    Section {
+                        if let item = newProduct ?? product {
+                            VStack(alignment: .leading, spacing: 4) {
+                                // 見出しは付けず、商品名を左寄せで表示する
+                                Text(item.name).oneLineName()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityLabel(Text("商品 \(item.name)"))
+                                // 2行目以降にメモを行数の制限なく全文表示する
+                                if let memo = item.memo, !memo.isEmpty {
+                                    Text(memo).font(.footnote).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .listRowInsets(recordRowInsets)
                         }
+                        datePicker
+                            .listRowInsets(recordRowInsets)
+                        VStack(spacing: 2) {
+                            priceInputField
+                            // 内容量が有効なら、2行目に換算単位あたりの価格を右寄せで添える
+                            if let line = contentPriceLine {
+                                decimalText(line).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            // 3行目に、推移グラフと同じ基準で判定を示す
+                            if let verdict = priceVerdict {
+                                // Label は丸と文字の間が広いため、HStack で間隔を詰める
+                                HStack(spacing: 3) {
+                                    Image(systemName: "circle.fill").font(.caption2).foregroundStyle(verdict.color)
+                                        .accessibilityHidden(true)
+                                    Text(verdict.title)
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                            }
+                        }
+                        .listRowInsets(recordRowInsets)
+                        // 買ったときだけオンにする。新しい記録では初期値をオフにする
+                        Toggle("買いました", isOn: $wasPurchased)
+                            .listRowInsets(recordRowInsets)
                     }
                     storePicker(scroll)
-                    Section("価格") { editFields }
-                    if input.mode == .automatic {
-                        Section("割引・値引き・ポイント") {
-                            adjustmentFields
-                        }
+                    if hasPrice, case .failure(let calculationError) = preview {
+                        Section { Text(calculationError.localizedDescription).foregroundStyle(.red) }
                     }
-                    if hasPrice { resultSection.id("price-result") }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 additionalContent()
+                if record != nil {
+                    // 保存済みの記録だけ、フォームの末尾から削除できる
+                    Section {
+                        Button("この記録を削除する", role: .destructive) {
+                            confirmingRecordDeletion = true
+                        }
+                        .listRowInsets(recordRowInsets)
+                    }
+                }
             }
+            // 新しい記録と記録の編集では、ナビゲーションバーの下に追加の上余白を設けない
+            .contentMargins(.top, isEstimate ? nil : 0, for: .scrollContent)
+            .listSectionSpacing(isEstimate ? .default : .custom(8))
             .onChange(of: celebration) {
                 // 結果欄が画面外にあっても底値更新を確認できるようにする
                 withAnimation { scroll.scrollTo("price-result", anchor: .center) }
@@ -164,15 +244,27 @@ struct PriceEditor<AdditionalContent: View>: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .sensoryFeedback(.success, trigger: celebration)
+        .confirmationDialog("この価格記録を削除しますか？", isPresented: $confirmingRecordDeletion,
+                            titleVisibility: .visible) {
+            Button("削除", role: .destructive, action: deleteRecord)
+            Button("キャンセル", role: .cancel) {}
+        }
     }
 
     private var datePicker: some View {
-        DatePicker("日付", selection: $date, displayedComponents: .date)
-            .environment(\.calendar, RecordDay.calendar)
+        // 日付選択のボタンには曜日が出ないため、横に曜日を添える
+        HStack {
+            Text("日付")
+            Spacer(minLength: 8)
+            DatePicker("日付", selection: $date, displayedComponents: .date)
+                .labelsHidden()
+                .environment(\.calendar, RecordDay.calendar)
+            Text(RecordDay.weekdayLabel(date)).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
     }
 
     private func storePicker(_ scroll: ScrollViewProxy) -> some View {
-        CatalogPicker(title: "店舗", choices: stores.map(\.choice), selected: store?.id,
+        CatalogPicker(title: "店舗", choices: stores.map(\.choice), selected: store?.id, compact: !isEstimate,
                       onSearchFocus: { scroll.scrollTo("店舗", anchor: .top) }, onSelect: selectStore,
                       onCreate: { name in
                           let item = Store(name: name)
@@ -183,117 +275,50 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private var estimateSection: some View {
-        Section("価格を比較") {
+        Section {
             priceInputField
             if !hasPrice, let latest = latestRecord {
                 PricePair(bottom: comparison(for: comparisonBasis).minimum, latest: latest.price(for: comparisonBasis),
                           latestNote: "\(RecordDay.label(latest.day)) · \(stores.first { $0.id == latest.storeID }?.name ?? "店舗不明")")
             }
-            DisclosureGroup("数量・値引き・ポイントなど", isExpanded: $showingOptions) {
-                commonPriceOptions
-                if input.mode == .automatic {
-                    automaticOptions
-                    adjustmentFields
-                } else {
-                    directOptions
-                }
-            }
             if didSave { Label("価格を記録しました", systemImage: "checkmark.circle") }
+        } header: {
+            panelHeading("価格を比較")
         }
     }
 
-    private var commonPriceOptions: some View {
-        Group {
-            Dropdown(title: "入力方式", selection: $input.mode, options: EntryMode.allCases) { $0.rawValue }
-            NumberField(title: "数量", value: $input.quantity, unit: "点", maximum: 9_999, onConfirm: celebrateIfNeeded)
+    private var priceVerdict: (title: LocalizedStringKey, color: Color)? {
+        guard let value = try? preview.get() else { return nil }
+        // 選んだ日付までの履歴を使い、編集時はその記録自体を比較から外す
+        let day = RecordDay.key(date)
+        let history = records.filter { $0.productID == productID && $0.id != record?.id && $0.day <= day }
+        let preferredBasis = PriceTrendReference.preferredBasis(in: history)
+        let basis = value.contentBasis == preferredBasis ? preferredBasis : .item
+        guard let price = value.price(for: basis),
+              let verdict = PriceTrendReference(history, basis: basis).verdict(for: price) else { return nil }
+        switch verdict {
+        case .bottom: return ("底値だ", .blue)
+        case .buyTime: return ("買いどき", .green)
+        case .expensive: return ("高いよ", .orange)
         }
     }
 
-    private var editFields: some View {
-        Group {
-            commonPriceOptions
-            priceInputField
-            if input.mode == .automatic {
-                automaticOptions
-            } else {
-                directOptions
-            }
-        }
-    }
-
-    private var automaticOptions: some View {
-        Dropdown(title: "売値の単位", selection: $input.bundled, options: [false, true]) { $0 ? "まとめ売りの合計" : "1点あたり" }
+    /// 内容量が入力されていれば、100gあたりなどに換算した価格を表示する
+    private var contentPriceLine: String? {
+        guard let value = try? preview.get(), let basis = value.contentBasis,
+              let price = value.price(for: basis) else { return nil }
+        return "\(basis.label) \(yen(price))"
     }
 
     private var priceInputField: some View {
-        Group {
-            // ポイント払い後の残額には、専用の入力欄を使う
-            if input.mode == .direct && input.directAfterPoints {
-                NumberField(title: "値引き後の商品別税込額", value: $input.directPrice,
-                            maximum: PriceEntryLimits.maximumInput, onConfirm: celebrateIfNeeded)
-            } else {
-                PriceKeypadField(input: $input, calculationVersion: $calculationVersion,
-                                 showsPaymentTotal: isEstimate) {
-                    rememberProductPriceSettings()
-                    celebrateIfNeeded()
-                }
-            }
-        }
-    }
-
-    private var directOptions: some View {
-        Group {
-            Dropdown(title: "税込額の区分", selection: $input.directAfterPoints, options: [false, true]) {
-                $0 ? "ポイント払い後" : "ポイント払い前"
-            }
-            NumberField(title: "ポイント払い", value: $input.directRedeemed,
-                        maximum: PriceEntryLimits.maximumInput, onConfirm: celebrateIfNeeded)
-            NumberField(title: "獲得ポイント（円相当）", value: $input.directEarned,
-                        maximum: PriceEntryLimits.maximumInput, onConfirm: celebrateIfNeeded)
-            if input.directAfterPoints {
-                Text("この商品に使ったポイント払いの金額も入力してください")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var adjustmentFields: some View {
-        Group {
-            ForEach($input.adjustments) { $row in
-                if row.kind == .fraction {
-                    NumberField(title: "\(row.title)の分子", value: $row.input, unit: "",
-                                maximum: PriceEntryLimits.maximumInput, onConfirm: celebrateIfNeeded)
-                    NumberField(title: "\(row.title)の分母", value: $row.denominator, unit: "",
-                                maximum: PriceEntryLimits.maximumInput, onConfirm: celebrateIfNeeded)
-                } else {
-                    // 詳細入力でも今日の価格シートと同じ値引率の範囲を使う
-                    NumberField(title: row.title, value: $row.input,
-                                unit: row.kind.isRate ? "%" : (row.usesPoints && row.kind.supportsPoints ? "P" : "円"),
-                                decimal: row.kind == .percentage,
-                                minimum: row.kind == .percentage ? PriceEntryLimits.minimumDiscount : 0,
-                                maximum: row.kind == .percentage ? PriceEntryLimits.maximumDiscount : PriceEntryLimits.maximumInput,
-                                onConfirm: celebrateIfNeeded)
-                }
-            }
-            Menu {
-                ForEach(AdjustmentKind.allCases, id: \.self) { kind in
-                    Button(kind.label) {
-                        // 新しい計算方式では追加した調整も税を足す前に置く
-                        let basis: TaxBasis = calculationVersion < 3 ? input.tax : .excluding
-                        input.adjustments.append(Adjustment(kind, tax: basis))
-                    }
-                }
-            } label: {
-                Label("項目を追加", systemImage: "plus.circle")
-            }
-            DisclosureGroup("計算方法", isExpanded: $calculating) {
-                ForEach($input.adjustments) { $row in
-                    let id = row.id
-                    AdjustmentSettings(row: $row) { move(id, by: $0) } onDelete: {
-                        input.adjustments.removeAll { $0.id == id }
-                    }
-                }
-            }
+        // 記録の入力・編集とも、計算後の税込支払額から同じテンキーを開く
+        let sheetTitle: LocalizedStringKey = record == nil ? "今日の価格" : "この日の価格"
+        return PriceKeypadField(input: $input, calculationVersion: $calculationVersion,
+                                showsPaymentTotal: true,
+                                paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
+                                sheetTitle: sheetTitle) {
+            rememberProductPriceSettings()
+            if isEstimate { celebrateIfNeeded() }
         }
     }
 
@@ -301,17 +326,20 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var resultSection: some View {
         switch preview {
         case .success(let value):
+            let signalBasis = buySignalBasis(for: value)
             Section(isEstimate ? "仮入力の結果" : "計算結果") {
                 // 内容量別の比較では、同じ比較単位の記録だけを集計する
                 if let basis = value.contentBasis, let price = value.price(for: basis) {
-                    PriceComparison(price: price, target: nil, stats: comparison(for: basis), basis: basis,
-                                    sparkles: showSparkles, isEstimate: isEstimate)
+                    PriceComparison(price: price, stats: comparison(for: basis), basis: basis,
+                                    showsBuySignal: signalBasis == basis,
+                                    sparkles: showSparkles && signalBasis == basis, isEstimate: isEstimate)
                 }
-                PriceComparison(price: value.taxInclusiveUnitPrice, target: newProduct?.target ?? product?.target,
-                                stats: comparison(), sparkles: showSparkles && value.contentBasis == nil, isEstimate: isEstimate)
-                if 1 < value.quantity { LabeledContent("税込支払額の合計（\(value.quantity)点）", value: yen(value.total)) }
-                if 0 < value.earned { LabeledContent("実質価格（ポイント還元後・参考）", value: yen(value.effectiveTotal)) }
-                if 0 < value.redeemed { LabeledContent("現金・カードなどで支払う額", value: yen(value.paid)) }
+                PriceComparison(price: value.taxInclusiveUnitPrice, stats: comparison(),
+                                showsBuySignal: signalBasis == .item,
+                                sparkles: showSparkles && signalBasis == .item, isEstimate: isEstimate)
+                if 1 < value.quantity { LabeledContent("税込支払額の合計（\(value.quantity)点）") { yenText(value.total) } }
+                if 0 < value.earned { LabeledContent("実質価格（ポイント還元後・参考）") { yenText(value.effectiveTotal) } }
+                if 0 < value.redeemed { LabeledContent("現金・カードなどで支払う額") { yenText(value.paid) } }
                 if value.total < Decimal(value.earned) {
                     Label("獲得ポイントが税込支払額を超えています", systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
@@ -320,15 +348,15 @@ struct PriceEditor<AdditionalContent: View>: View {
                     ForEach(value.lines) { line in
                         LabeledContent {
                             // 明細の先頭は入力価格、以降は計算の内訳を表示する
-                            Text(line.id == value.lines.first?.id ? yen(line.amount) : yenWithCents(line.amount))
+                            decimalText(line.id == value.lines.first?.id ? yen(line.amount) : yenWithCents(line.amount))
                                 .monospacedDigit()
                         } label: {
                             Text(line.title)
                             if let basis = line.basis { Text("対象額 \(yen(basis))").font(.caption).foregroundStyle(.secondary) }
                         }
                     }
-                    if 0 < value.redeemed { LabeledContent("ポイント払い", value: yen(value.redeemed)) }
-                    if 0 < value.earned { LabeledContent("獲得ポイント", value: yen(value.earned)) }
+                    if 0 < value.redeemed { LabeledContent("ポイント払い") { yenText(value.redeemed) } }
+                    if 0 < value.earned { LabeledContent("獲得ポイント") { yenText(value.earned) } }
                 }
                 if isEstimate {
                     if !preparingRecord && product != nil {
@@ -346,28 +374,36 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    private func move(_ id: UUID, by offset: Int) {
-        guard let index = input.adjustments.firstIndex(where: { $0.id == id }) else { return }
-        let newIndex = index + offset
-        guard input.adjustments.indices.contains(newIndex) else { return }
-        input.adjustments.swapAt(index, newIndex)
-    }
-
     private func selectStore(_ id: UUID) {
         // 追加直後に一覧の更新が間に合わない場合も、保存済みの店舗を選べるようにする
         let item = stores.first { $0.id == id }
             ?? (try? context.fetch(FetchDescriptor<Store>(predicate: #Predicate { $0.id == id })))?.first
         guard let item else { return }
+        rememberStoreSelection(item)
         guard item.id != storeID else { return }
         let hadTemplate = store?.pricing != nil
         storeID = item.id
         // 記録用の店舗を選び直しても、すでに比較した価格の条件は保持する
-        if isEstimate && !hasPrice && input.adjustments.allSatisfy({ clean($0.input).isEmpty }) {
+        if record == nil && !hasPrice && input.adjustments.allSatisfy({ clean($0.input).isEmpty }) {
             if let template = item.pricing {
                 input.adjustments = template.currentAdjustments
             } else if hadTemplate {
                 input.adjustments = PriceInput.standardAdjustments()
             }
+        }
+    }
+
+    private func rememberStoreSelection(_ store: Store) {
+        // 新規記録で選んだ店舗は、価格を保存しない場合も次回に引き継ぐ
+        guard let newProduct, !store.archived else { return }
+        let previousStoreID = newProduct.lastSelectedStoreID
+        guard previousStoreID != store.id else { return }
+        newProduct.lastSelectedStoreID = store.id
+        do {
+            try context.save()
+        } catch {
+            newProduct.lastSelectedStoreID = previousStoreID
+            self.error = "最後に選んだ店舗を保存できませんでした"
         }
     }
 
@@ -395,7 +431,7 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private func celebrateIfNeeded() {
         guard !celebrated, let result = try? preview.get() else { return }
-        let basis = result.contentBasis ?? .item
+        let basis = buySignalBasis(for: result)
         guard let price = result.price(for: basis), let bottom = comparison(for: basis).minimum,
               price < bottom else { return }
         celebrated = true
@@ -418,8 +454,6 @@ struct PriceEditor<AdditionalContent: View>: View {
             if let record {
                 let encodedInput = try JSONEncoder().encode(input.selectedInput)
                 let encodedResult = try JSONEncoder().encode(result)
-                if record.productID != product.id { record.listPrice = product.listPrice }
-                record.productID = product.id
                 record.storeID = store.id
                 record.day = day
                 record.inputData = encodedInput
@@ -439,6 +473,8 @@ struct PriceEditor<AdditionalContent: View>: View {
             if input.mode == .automatic {
                 store.pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
             }
+            // 確認しただけの価格は購入回数に含めない
+            savedRecord.wasPurchased = wasPurchased
             try context.save()
             if isEstimate {
                 // 店舗設定の保存有無にかかわらず、確定した価格記録を一覧へ通知する
@@ -454,6 +490,17 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
+    private func deleteRecord() {
+        guard let record else { return }
+        do {
+            // 削除が保存されたら記録一覧へ戻る
+            try context.deletePriceRecord(record)
+            dismiss()
+        } catch {
+            self.error = "価格記録を削除できませんでした"
+        }
+    }
+
     private func clearEstimate() {
         // 税区分や入力欄の並びは残し、今回の値だけを消す
         var next = PriceInput()
@@ -464,41 +511,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         next.adjustments = input.storePricing().adjustments
         input = next
         date = .now
+        wasPurchased = false
         preparingRecord = false
         error = nil
         celebrated = false
         showSparkles = false
         didSave = false
-    }
-}
-
-private struct AdjustmentSettings: View {
-    @Binding var row: Adjustment
-    let onMove: (Int) -> Void
-    let onDelete: () -> Void
-
-    var body: some View {
-        DisclosureGroup(row.title) {
-            TextField("店頭での項目名", text: $row.name)
-            if row.kind.isReduction {
-                Dropdown(title: "値引きの税区分", selection: $row.tax, options: TaxBasis.allCases) { $0.rawValue }
-                if row.kind.isRate {
-                    Dropdown(title: "割引を掛ける対象", selection: $row.original, options: [false, true]) {
-                        $0 ? "元の売値" : "直前の小計"
-                    }
-                }
-                Dropdown(title: "適用単位", selection: $row.perItem, options: [false, true]) { $0 ? "1点ずつ" : "まとめて" }
-            }
-            if row.kind.supportsPoints {
-                Toggle("ポイント数で入力", isOn: $row.usesPoints)
-                if row.usesPoints { NumberField(title: "1ポイントの円相当額", value: $row.pointValue, decimal: true, maximum: 1_000) }
-            }
-            HStack {
-                Button("上へ", systemImage: "arrow.up") { onMove(-1) }.buttonStyle(.borderless)
-                Button("下へ", systemImage: "arrow.down") { onMove(1) }.buttonStyle(.borderless)
-                Spacer()
-                Button("削除", role: .destructive, action: onDelete).buttonStyle(.borderless)
-            }
-        }
     }
 }

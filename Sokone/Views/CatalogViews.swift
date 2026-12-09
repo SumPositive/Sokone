@@ -3,8 +3,11 @@
 //  同名の候補を容量と住所で見分けられるようにする
 //
 
+import SafariServices
+import StoreKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension Product {
     var choice: CatalogChoice { CatalogChoice(id: id, name: name, detail: packageLabel, archived: archived) }
@@ -28,125 +31,787 @@ extension ModelContext {
     }
 }
 
+// タグの表記ゆれをまとめて、画面間で同じ順に並べる
+func catalogTags(_ products: [Product], including extraNames: [String] = []) -> [String] {
+    var names: [String: String] = [:]
+    for tag in extraNames + products.flatMap(\.tags) {
+        let key = searchKey(tag)
+        if !key.isEmpty && names[key] == nil { names[key] = tag }
+    }
+    return names.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+}
+
+private enum TagFilter: Equatable {
+    case all, untagged, tag(String)
+}
+
+private struct CatalogTagPanel: View {
+    let tags: [String]
+    let selection: TagFilter
+    let onSelect: (TagFilter) -> Void
+
+    @AppStorage("catalogTagPanelRows") private var preferredRows = 3
+    @State private var rowHeight: CGFloat = 44
+    @State private var contentHeight: CGFloat = 0
+    @GestureState private var dragOffset: CGFloat = 0
+    private let rowSpacing: CGFloat = 4
+
+    private var rowPitch: CGFloat { rowHeight + rowSpacing }
+    private var maximumHeight: CGFloat { max(rowHeight, contentHeight) }
+    private var maximumRows: Int { rowCount(at: maximumHeight) }
+
+    private var restingHeight: CGFloat {
+        let requested = CGFloat(max(1, preferredRows)) * rowPitch - rowSpacing
+        // 最初のレイアウト後、タグが少ない場合は実際の行数まで縮める
+        return 0 < contentHeight ? boundedHeight(requested) : requested
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ScrollView(.vertical) {
+                // 折り返しでも「すべて」が先頭、「タグなし」が末尾になる順で並べる
+                AZFlowLayout(spacing: 8, rowSpacing: rowSpacing, alignment: .leading) {
+                    chip("すべて", filter: .all, muted: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = max(1, $0) }
+                    ForEach(tags, id: \.self) { tag in
+                        chip(tag, filter: .tag(searchKey(tag)))
+                    }
+                    chip("タグなし", filter: .untagged, muted: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(height: dragOffset == 0 ? restingHeight : boundedHeight(restingHeight + dragOffset))
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+
+            if 1 < maximumRows { resizeHandle }
+            if tags.isEmpty {
+                Text("商品編集でタグを追加できます").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var resizeHandle: some View {
+        Capsule()
+            .fill(Color(uiColor: .tertiaryLabel))
+            .frame(width: 44, height: 5)
+            .frame(maxWidth: .infinity, minHeight: 24)
+            .contentShape(Rectangle())
+            // ハンドルの位置が変わっても、画面上の指の移動量を使う
+            .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .updating($dragOffset) { value, offset, _ in offset = value.translation.height }
+                .onEnded { value in
+                    // 指を離したら最も近い行数に揃え、次回もその高さで開く
+                    preferredRows = rowCount(at: boundedHeight(restingHeight + value.translation.height))
+                })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("タグパネルの高さ")
+            .accessibilityValue(Text("\(rowCount(at: restingHeight))行"))
+            .accessibilityAdjustableAction { direction in
+                let current = rowCount(at: restingHeight)
+                switch direction {
+                case .increment: preferredRows = min(current + 1, maximumRows)
+                case .decrement: preferredRows = max(1, current - 1)
+                @unknown default: break
+                }
+            }
+    }
+
+    private func boundedHeight(_ height: CGFloat) -> CGFloat {
+        min(max(rowHeight, height), maximumHeight)
+    }
+
+    private func rowCount(at height: CGFloat) -> Int {
+        max(1, Int(((height + rowSpacing) / rowPitch).rounded()))
+    }
+
+    private func chip(_ title: String, filter: TagFilter, muted: Bool = false) -> some View {
+        CatalogCapsule(title: title, selected: selection == filter, muted: muted) { onSelect(filter) }
+    }
+}
+
 struct CatalogHome: View {
+    private enum SortOrder: String, CaseIterable {
+        // 表示名を変えても、保存済みの並び替え条件を引き継ぐ
+        case manual = "よく見る"
+        case purchases = "よく買う"
+        case price = "価格"
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .manual: "指定順"
+            case .purchases: "よく買う"
+            case .price: "買い値"
+            }
+        }
+    }
+
+    private enum Page: Hashable {
+        case editProduct(UUID)
+        case recordPurchase(UUID)
+        case priceHistory(UUID) // 金額から商品の価格の推移を開く
+    }
+
+    private struct ProductHistory {
+        var purchases = 0
+        var latest: PriceRecord?
+    }
+
+    private struct ProductRow: Identifiable {
+        let product: Product
+        let purchases: Int
+        let price: Decimal?
+        var id: UUID { product.id }
+    }
+
     @Environment(\.modelContext) private var context
     @Query(sort: \Product.name) private var products: [Product]
+    @Query(sort: \ProductTag.name) private var registeredTags: [ProductTag]
+    @Query(sort: \Store.name) private var stores: [Store]
+    @Query private var records: [PriceRecord]
+    @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
+    @AppStorage("catalogSortAscending") private var sortAscending = false
+    @State private var productEditMode: EditMode = .inactive
+    @State private var reorderError = false
+    @FocusState private var searchFocused: Bool
     @State private var path = NavigationPath()
+    @State private var showingSettings = false
+    @State private var search = ""
+    @State private var tagFilter: TagFilter = .all
+    @State private var editorRequest: CatalogEditRequest?
+    @State private var showingTagManagement = false
+
+    private var activeProducts: [Product] { products.filter { !$0.archived } }
+
+    // 一覧の入力やボタンの高さは保ち、標準行の上下余白だけを詰める
+    private let compactRowInsets = EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)
+
+    // 割り当て前のタグもマスターから読み、追加後に一覧へ反映する
+    private var availableTags: [String] { catalogTags(products, including: registeredTags.map(\.name)) }
 
     var body: some View {
         VStack(spacing: 0) {
-            // タイトルと広告を遷移の外に置き、同じ広告を表示し続ける
-            Text("底値メモ")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityAddTraits(.isHeader)
-            HomeAdBanner()
+            // 保存済みの価格記録が50件を超えたときだけ広告を読み込む
+            if 50 < records.count {
+                HomeAdBanner()
+            }
 
             NavigationStack(path: $path) {
-                Form {
-                    CatalogPicker(title: "商品", choices: products.map(\.choice), onSelect: { path.append($0) },
-                                  onCreate: { name in
-                                      let item = Product(name: name)
-                                      return context.saveNew(item) ? item.id : nil
-                                  }) { request in
-                        ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name) {
-                            request.onSave($0.id)
-                        }
-                    }
-                    if products.contains(where: \.archived) {
-                        Section("アーカイブ済み") {
-                            ForEach(products.filter(\.archived)) { product in
-                                NavigationLink(value: product.id) { Text(product.name) }
-                            }
-                        }
-                    }
-                }
+                productList
                 .navigationDestination(for: UUID.self) { id in
                     if let product = products.first(where: { $0.id == id }) {
                         ProductDetail(product: product, path: $path)
                     }
                 }
-                .navigationTitle("商品一覧")
-                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Page.self) { page in
+                    switch page {
+                    case .editProduct(let id):
+                        if let product = products.first(where: { $0.id == id }) {
+                            ProductEditor(product: product, onOpenPriceHistory: { path.append(id) })
+                        }
+                    case .recordPurchase(let id):
+                        if let product = activeProducts.first(where: { $0.id == id }) {
+                            purchaseEditor(for: product)
+                        }
+                    case .priceHistory(let id):
+                        if let product = activeProducts.first(where: { $0.id == id }) {
+                            PurchasePriceHistory(product: product) { path.append(Page.recordPurchase(id)) }
+                        }
+                    }
+                }
+                // 他の画面と同じ書式のタイトルにする
+                .navigationTitle("底値メモ")
+                .navigationBarTitleDisplayMode(.inline)
+                // 遷移先と同じくナビゲーションバーを表示し、遷移後に画面が下がらないようにする
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("設定", systemImage: "gearshape") { showingSettings = true }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+                .sheet(isPresented: $showingSettings) { SettingsView() }
             }
             .clipped()
         }
         .background(Color(uiColor: .systemGroupedBackground))
     }
+
+    private var productList: some View {
+        let tags = availableTags
+        // 商品名検索とタグの絞り込みを、通常の商品とアーカイブの両方に適用する
+        let matching = products.filter(matches)
+        let rows = sortedRows(for: matching.filter { !$0.archived })
+        let archived = matching.filter(\.archived)
+        return List {
+            Section {
+                CatalogTagPanel(tags: tags, selection: tagFilter) { filter in
+                    tagFilter = tagFilter == filter ? .all : filter
+                    searchFocused = false
+                }
+                .listRowInsets(compactRowInsets)
+            } header: {
+                HStack {
+                    panelHeading("タグ")
+                    Spacer()
+                    TagEditButton {
+                        searchFocused = false
+                        showingTagManagement = true
+                    }
+                }
+                // 先頭の見出しに付く既定の上余白を打ち消し、タイトルとの間を詰める
+                .padding(.top, -12)
+            }
+            Section {
+                // 検索欄と商品行を同じセクションに入れ、ひとつのパネルにする
+                productControls(showsPriceHeader: !rows.isEmpty && !productEditMode.isEditing)
+                    .listRowInsets(compactRowInsets)
+                if reorderError { Text("商品順を保存できませんでした").foregroundStyle(.red) }
+                if matching.isEmpty {
+                    Text(products.isEmpty ? "商品がありません" : "条件に一致する商品がありません")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(rows) { row in
+                    productButton(row.product, price: row.price, isReordering: productEditMode.isEditing)
+                        .listRowInsets(compactRowInsets)
+                }
+                .onMove(perform: sortOrder == .manual ? { moveProducts($0, to: $1, in: rows) } : nil)
+            } header: {
+                HStack {
+                    panelHeading("商品")
+                    Spacer()
+                    if sortOrder == .manual && (1 < rows.count || productEditMode.isEditing) {
+                        Button(productEditMode.isEditing ? "完了" : "並べ替え", action: toggleProductEditMode)
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            if !archived.isEmpty {
+                Section {
+                    ForEach(archived) { product in
+                        productButton(product, price: nil)
+                            .listRowInsets(compactRowInsets)
+                    }
+                } header: {
+                    panelHeading("アーカイブ（非表示）")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(8)
+        // タグパネルの上に既定の上余白を設けず、ナビゲーションバーの直下から始める
+        .contentMargins(.top, 0, for: .scrollContent)
+        // 見出しの既定の最小の高さをなくし、見出しを引き上げた分だけパネルも上がるようにする
+        .environment(\.defaultMinListHeaderHeight, 0)
+        .environment(\.editMode, $productEditMode)
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: tags.map(searchKey)) { _, keys in
+            if case .tag(let key) = tagFilter, !keys.contains(key) { tagFilter = .all }
+        }
+        .sheet(isPresented: $showingTagManagement) {
+            TagManagementSheet(draftNames: .constant([]), onEdit: updateTagFilter)
+        }
+        .sheet(item: $editorRequest) { request in
+            ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name,
+                          initialTags: request.choice == nil ? tagsForNewProduct : []) { _ in
+                if request.choice == nil {
+                    search = ""
+                }
+            }
+        }
+    }
+
+    private func productControls(showsPriceHeader: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CatalogSearchBar(text: $search, focused: $searchFocused,
+                             searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
+                             canAdd: newProductName != nil, onAdd: addProduct)
+            sortControls
+            if showsPriceHeader {
+                Text("直近の買い値")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    private func updateTagFilter(_ edit: ProductTagEdit) {
+        // 絞り込み中のタグを改名したら、新しい名前で絞り込みを引き継ぐ
+        guard case .tag(let key) = tagFilter else { return }
+        switch edit {
+        case .rename(let from, let to) where searchKey(from) == key: tagFilter = .tag(searchKey(to))
+        case .remove(let name) where searchKey(name) == key: tagFilter = .all
+        default: break
+        }
+    }
+
+    private var sortControls: some View {
+        HStack(spacing: 4) {
+            ForEach(SortOrder.allCases, id: \.self) { option in
+                let selected = sortOrder == option
+                Button {
+                    // 指定順の移動は見出しのボタンで開始し、自動順だけ再タップで昇順と降順を切り替える
+                    if selected && option != .manual {
+                        sortAscending.toggle()
+                    } else if !selected {
+                        productEditMode = .inactive
+                        sortOrder = option
+                        sortAscending = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(option.title)
+                            .lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
+                        if selected && option != .manual {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.caption.weight(.bold))
+                                .scaleEffect(x: 1, y: sortAscending ? -1 : 1)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(selected ? Color.accentColor.opacity(0.14) : Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.35))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityValue(selected && option != .manual ? (sortAscending ? Text("昇順") : Text("降順")) : Text(""))
+            }
+        }
+        .padding(2)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.28)) }
+    }
+
+    private func matches(_ product: Product) -> Bool {
+        let tags = product.tags.map(searchKey)
+        switch tagFilter {
+        case .all: break
+        case .untagged: guard tags.isEmpty else { return false }
+        case .tag(let tag): guard tags.contains(tag) else { return false }
+        }
+        let keyword = searchKey(search)
+        return keyword.isEmpty || searchKey(product.name).contains(keyword)
+    }
+
+    private func sortedRows(for products: [Product]) -> [ProductRow] {
+        // 履歴は商品ごとに集計し、税込単価は各商品の直近の記録からだけ読む
+        let ids = Set(products.map(\.id))
+        var history: [UUID: ProductHistory] = [:]
+        for record in records where ids.contains(record.productID) {
+            var summary = history[record.productID] ?? ProductHistory()
+            if record.wasPurchased == true { summary.purchases += 1 }
+            if 0 < record.quantity {
+                if let latest = summary.latest {
+                    if (latest.day, latest.createdAt) < (record.day, record.createdAt) { summary.latest = record }
+                } else {
+                    summary.latest = record
+                }
+            }
+            history[record.productID] = summary
+        }
+        return products.map { product in
+            let summary = history[product.id]
+            return ProductRow(product: product, purchases: summary?.purchases ?? 0, price: summary?.latest?.taxInclusiveUnitPrice)
+        }.sorted(by: ordered)
+    }
+
+    private func ordered(_ lhs: ProductRow, _ rhs: ProductRow) -> Bool {
+        switch sortOrder {
+        case .manual:
+            return manualPrecedes(lhs.product, rhs.product)
+        case .purchases:
+            if lhs.purchases != rhs.purchases { return sortAscending ? lhs.purchases < rhs.purchases : rhs.purchases < lhs.purchases }
+        case .price:
+            // 未記録の商品は価格の並び順にかかわらず末尾に置く
+            switch (lhs.price, rhs.price) {
+            case let (a?, b?) where a != b: return sortAscending ? a < b : b < a
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: break
+            }
+        }
+        return namePrecedes(lhs.product, rhs.product)
+    }
+
+    private func namePrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
+        let order = lhs.name.localizedStandardCompare(rhs.name)
+        return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+    }
+
+    private func manualPrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
+        let left = lhs.manualOrder ?? Int.max
+        let right = rhs.manualOrder ?? Int.max
+        return left == right ? namePrecedes(lhs, rhs) : left < right
+    }
+
+    private func toggleProductEditMode() {
+        searchFocused = false
+        withAnimation { productEditMode = productEditMode.isEditing ? .inactive : .active }
+    }
+
+    private func moveProducts(_ source: IndexSet, to destination: Int, in rows: [ProductRow]) {
+        var moved = rows.map(\.product)
+        moved.move(fromOffsets: source, toOffset: destination)
+        let visibleIDs = Set(rows.map(\.id))
+        var replacement = moved.makeIterator()
+
+        // 絞り込み中は表示中の商品の位置だけを入れ替える
+        for (index, product) in products.sorted(by: manualPrecedes).enumerated() {
+            let item = visibleIDs.contains(product.id) ? replacement.next() ?? product : product
+            if item.manualOrder != index { item.manualOrder = index }
+        }
+        do {
+            try context.save()
+            reorderError = false
+        } catch {
+            context.rollback()
+            reorderError = true
+        }
+    }
+
+    private func productButton(_ product: Product, price: Decimal?, isReordering: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if isReordering {
+                Text(product.name).font(.headline).oneLineName()
+            } else {
+                // 商品名側と買い値カプセルを独立したボタンにする
+                HStack(spacing: 0) {
+                    Button { openProduct(product) } label: {
+                        HStack(spacing: 8) {
+                            Text(product.name).font(.headline).oneLineName().frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }
+                        .padding(.trailing, product.archived ? 0 : 10)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if !product.archived { purchaseButton(for: product, price: price) }
+                }
+            }
+            if let memo = product.memo, !memo.isEmpty {
+                // メモは買い値カプセルの下まで、セル全体の幅で最大2行表示する
+                let note = Text(memo).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isReordering {
+                    note
+                } else {
+                    Button { openProduct(product) } label: { note.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .swipeActions {
+            Button("編集", systemImage: "pencil") { openProduct(product) }
+                .tint(.accentColor)
+        }
+    }
+
+    private func purchaseButton(for product: Product, price: Decimal?) -> some View {
+        // 金額ありは推移、未記録は新規入力に進む
+        Button {
+            searchFocused = false
+            path.append(price == nil ? Page.recordPurchase(product.id) : Page.priceHistory(product.id))
+        } label: {
+            (price.map { yenText($0) } ?? Text("記録する"))
+                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.55)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 100, minHeight: 44)
+                .foregroundStyle(Color.accentColor)
+                .background(Color.accentColor.opacity(0.13), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(price == nil ? Text("\(product.name)の新しい記録") : Text("\(product.name)の価格の推移"))
+        .accessibilityValue(price.map(yen) ?? "")
+        .layoutPriority(1)
+    }
+
+    private var tagsForNewProduct: [String] {
+        guard case .tag(let key) = tagFilter else { return [] }
+        return availableTags.filter { searchKey($0) == key }
+    }
+
+    private var newProductName: String? {
+        // 入力が空か、同名の商品がある場合は追加できないようにする
+        let name = clean(search)
+        let key = searchKey(name)
+        guard (1...16).contains(name.count), !products.contains(where: { searchKey($0.name) == key }) else { return nil }
+        return name
+    }
+
+    private func addProduct() {
+        guard let name = newProductName else { return }
+        searchFocused = false
+        let product = Product(name: name)
+        product.tags = tagsForNewProduct
+        if context.saveNew(product) {
+            search = ""
+            openProduct(product)
+        } else {
+            editorRequest = CatalogEditRequest(name: name)
+        }
+    }
+
+    private func openProduct(_ product: Product) {
+        searchFocused = false
+        path.append(Page.editProduct(product.id))
+    }
+
+    private func purchaseEditor(for product: Product) -> some View {
+        // 買い値の記録でも、商品ごとに最後に選んだ店舗と税率を引き継ぐ
+        let history = records.filter { $0.productID == product.id }
+        let priorStore = product.preferredStore(in: stores, history: history)
+        let priorRate = product.priceTaxRate == nil
+            ? history.filter { !$0.isDirect }.sorted { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }
+                .lazy.compactMap { $0.input?.rate }.first : nil
+        return PriceEditor(product: product, priorStore: priorStore, priorRate: priorRate, recordsPurchase: true) { EmptyView() }
+    }
 }
 
 struct ProductEditor: View {
+    private static let memoLimit = 200
+    private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Query(sort: \Product.name) private var products: [Product]
+    @Query(sort: \ProductTag.name) private var registeredTags: [ProductTag]
     private let product: Product?
+    private let initialName: String
+    private let onOpenPriceHistory: (() -> Void)?
     private let onSave: (Product) -> Void
     @State private var name: String
-    @State private var capacity: String
-    @State private var unit: String
-    @State private var listPrice: String
-    @State private var target: String
+    @State private var memo: String
+    @State private var tags: [String]
+    @State private var newTagNames: [String] = []
+    @State private var initialTags: [String]
+    @State private var tagSearch = ""
+    @FocusState private var tagSearchFocused: Bool
     @State private var archived: Bool
+    @State private var showingArchiveHelp = false
+    @State private var showingTagManagement = false
     @State private var error: String?
 
-    init(product: Product? = nil, name: String = "", onSave: @escaping (Product) -> Void = { _ in }) {
+    init(product: Product? = nil, name: String = "", initialTags: [String] = [],
+         onOpenPriceHistory: (() -> Void)? = nil,
+         onSave: @escaping (Product) -> Void = { _ in }) {
         self.product = product
+        self.initialName = name
+        self.onOpenPriceHistory = onOpenPriceHistory
         self.onSave = onSave
         _name = State(initialValue: product?.name ?? name)
-        _capacity = State(initialValue: product?.capacity ?? "")
-        _unit = State(initialValue: product?.unit ?? "g")
-        _listPrice = State(initialValue: product?.listPrice.map { String($0) } ?? "")
-        _target = State(initialValue: product?.target.map { String($0) } ?? "")
+        _memo = State(initialValue: product?.memo ?? "")
+        _tags = State(initialValue: product?.tags ?? initialTags)
+        _initialTags = State(initialValue: initialTags)
         _archived = State(initialValue: product?.archived ?? false)
     }
 
+    private var hasChanges: Bool {
+        // 名前・メモ・タグ・アーカイブの保存前の変更だけを確認する
+        clean(name) != clean(product?.name ?? initialName)
+            || memoToSave != clean(product?.memo ?? "")
+            || Set(tags.map(searchKey)) != Set((product?.tags ?? initialTags).map(searchKey))
+            || archived != (product?.archived ?? false)
+            || !newTagNames.isEmpty
+    }
+
+    private var memoToSave: String {
+        // 200文字に収めてから前後の空白・改行を除き、途中の改行は残す
+        clean(String(memo.prefix(Self.memoLimit)))
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("商品情報") {
-                    CatalogNameField(title: "商品名", name: $name)
-                    NumberField(title: "容量", value: $capacity, unit: capacity.isEmpty ? "" : unit, decimal: true)
-                    Dropdown(title: "容量の単位", selection: $unit, options: ["g", "kg", "mL", "L", "個", "枚", "袋", "本", "組"]) { $0 }
-                    NumberField(title: "定価（税抜）", value: $listPrice)
-                }
-                Section {
-                    NumberField(title: "買う目安", value: $target)
-                    if !target.isEmpty {
-                        Button("買う目安を解除", role: .destructive) { target = "" }
+        Group {
+            if onOpenPriceHistory != nil {
+                editorForm
+            } else {
+                NavigationStack { editorForm }
+            }
+        }
+        .sheet(isPresented: $showingArchiveHelp) {
+            HelpTextSheet(text: """
+                **アーカイブとは**
+                しばらく買わない商品を通常の商品欄から外します。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
+
+                **検索候補に戻すには**
+                「アーカイブ（非表示）」から商品を開き、「アーカイブ（非表示にする）」をオフにして保存してください。
+                """)
+        }
+        .sheet(isPresented: $showingTagManagement) {
+            TagManagementSheet(draftNames: $newTagNames) { edit in
+                // シートで変更したマスターと、保存前の選択状態を揃える
+                tags = edit.applying(to: tags)
+                initialTags = edit.applying(to: initialTags)
+            }
+        }
+    }
+
+    private var editorForm: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    // 入力欄を淡い背景で区切り、空欄には項目名を表示する
+                    OneLineNameField(title: "商品名", text: $name, prompt: Text("商品名").foregroundColor(.secondary))
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    if 16 < clean(name).count {
+                        Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
                     }
-                } footer: {
-                    Text("1点あたりの税込支払額が設定額以下なら「買いどき」と表示します")
+                    memoField
                 }
-                if product != nil {
-                    Section { Toggle("アーカイブ", isOn: $archived) }
-                }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+            } header: {
+                panelHeading("商品")
             }
-            .navigationTitle(product == nil ? "商品を追加" : "商品を編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save).disabled(!(1...16).contains(clean(name).count))
+            tagSection
+            if product != nil {
+                Section {
+                    HStack(spacing: 6) {
+                        // 狭い画面でも改行や省略を避け、必要な場合だけ文字を縮める
+                        Text(Self.archiveTitle)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.2)
+                            .allowsTightening(true)
+                            .accessibilityHidden(true)
+                        // ヘルプとスイッチを独立して操作できるようにする
+                        Button {
+                            showingArchiveHelp = true
+                        } label: {
+                            Image(systemName: "questionmark.circle")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("アーカイブのヘルプ")
+                        Spacer(minLength: 0)
+                        Toggle(Self.archiveTitle, isOn: $archived)
+                            .labelsHidden()
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
             }
+            if let onOpenPriceHistory {
+                Section {
+                    Button("価格を比較・履歴を見る", systemImage: "chart.xyaxis.line", action: onOpenPriceHistory)
+                }
+            }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
+        }
+        .modifier(EditorNavigation(title: product == nil ? "商品を追加" : "商品を編集",
+                                   hasChanges: hasChanges, showsCloseButton: onOpenPriceHistory == nil,
+                                   canSave: (1...16).contains(clean(name).count),
+                                   onCancel: { dismiss() }, onSave: save))
+    }
+
+    private var memoField: some View {
+        // 複数行と日本語入力に対応するエディタを使い、空欄の案内はタップを受け取らないようにする
+        TextEditor(text: $memo)
+            .scrollContentBackground(.hidden)
+            .frame(minHeight: 80)
+            .accessibilityLabel("メモ")
+            .overlay(alignment: .topLeading) {
+                if memo.isEmpty {
+                    Text("メモ").foregroundStyle(.secondary)
+                        .padding(.leading, 5)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            .onChange(of: memo) { _, value in
+                // 改行や絵文字を含め、Swiftの文字単位で200文字まで保持する
+                if Self.memoLimit < value.count { memo = String(value.prefix(Self.memoLimit)) }
+            }
+    }
+
+    private var tagSection: some View {
+        let candidate = clean(tagSearch)
+        let keyword = searchKey(candidate)
+        let selected = Set(tags.map(searchKey))
+        let known = catalogTags(products, including: registeredTags.map(\.name) + newTagNames + tags + (product?.tags ?? []))
+        let visibleTags = known.filter { keyword.isEmpty || searchKey($0).contains(keyword) }
+        let atLimit = ProductTagLimit.maximum <= known.count
+        let canAdd = !atLimit && isValidProductTagName(candidate)
+            && !selected.contains(keyword) && !known.contains { searchKey($0) == keyword }
+        return Section {
+            CatalogSearchBar(text: $tagSearch, focused: $tagSearchFocused,
+                             searchLabel: "タグを探して無ければ追加", addLabel: "タグを追加", canAdd: canAdd) {
+                newTagNames.append(candidate)
+                tags.append(candidate)
+                tagSearch = ""
+            }
+            if !visibleTags.isEmpty {
+                // 同じ位置のカプセルで選択と解除を切り替える
+                AZFlowLayout(spacing: 8, rowSpacing: 8, alignment: .leading, packToFill: true) {
+                    ForEach(visibleTags, id: \.self) { tag in
+                        let key = searchKey(tag)
+                        CatalogCapsule(title: tag, selected: selected.contains(key)) {
+                            if selected.contains(key) {
+                                tags.removeAll { searchKey($0) == key }
+                            } else {
+                                tags.append(tag)
+                                tagSearch = ""
+                            }
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                panelHeading("タグ")
+                Spacer()
+                TagEditButton { showingTagManagement = true }
+            }
+        } footer: {
+            if atLimit { Text(ProductTagLimit.message) }
         }
     }
 
     private func save() {
-        if !capacity.isEmpty && (unsignedDecimal(capacity) ?? 0) <= 0 {
-            error = "容量は0より大きい値を入力してください"
-            return
-        }
+        // 商品編集の保存では、登録済みの容量や定価を上書きしない
         let item = product ?? Product(name: clean(name))
-        item.name = clean(name)
-        item.capacity = capacity
-        item.unit = unit
-        item.listPrice = yenInput(listPrice)
-        item.target = yenInput(target)
-        item.archived = archived
-        if product == nil { context.insert(item) }
+        // 旧データの割り当てを外すときも、タグ名をマスターに移して残す
+        let registeredKeys = Set(registeredTags.map(\.key))
+        let namesToKeep = catalogTags([], including: item.tags + tags + newTagNames)
         do {
+            if !newTagNames.isEmpty {
+                // 入力中にタグ一覧が変わった場合に備え、保存時にも上限を確認する
+                let existing = try ProductTagLimit.savedKeys(in: context)
+                guard ProductTagLimit.allowsAdding(namesToKeep, to: existing) else {
+                    error = ProductTagLimit.message
+                    return
+                }
+            }
+            for name in namesToKeep where !registeredKeys.contains(searchKey(name)) {
+                context.insert(ProductTag(name: name))
+            }
+            item.name = clean(name)
+            let savedMemo = memoToSave
+            item.memo = savedMemo.isEmpty ? nil : savedMemo
+            item.tags = tags
+            item.archived = archived
+            if product == nil { context.insert(item) }
             try context.save()
             onSave(item)
             dismiss()
@@ -154,6 +819,73 @@ struct ProductEditor: View {
             context.rollback()
             self.error = "商品を保存できませんでした"
         }
+    }
+}
+
+// 商品とタグの検索欄で、カプセルと追加ボタンの配置を揃える
+struct CatalogSearchBar: View {
+    @Binding var text: String
+    let focused: FocusState<Bool>.Binding
+    let searchLabel: LocalizedStringKey
+    let addLabel: LocalizedStringKey
+    let canAdd: Bool
+    var onSubmit: (() -> Void)? = nil
+    let onAdd: () -> Void
+
+    @ScaledMetric(relativeTo: .subheadline) private var promptSize: CGFloat = 15
+    @State private var fieldID = 0
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                searchField
+                if !text.isEmpty {
+                    Button(action: clear) {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("検索を消去")
+                }
+            }
+            .padding(.horizontal, 10)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+
+            Button(action: onAdd) {
+                Label(addLabel, systemImage: "plus.circle.fill").labelStyle(.iconOnly)
+                    .font(.title2)
+                    // 追加できるときだけ、薄めずにアプリのアクセント色で示す
+                    .foregroundStyle(canAdd ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canAdd)
+        }
+    }
+
+    private var searchField: some View {
+        let currentID = fieldID
+        let query = Binding(get: { text }, set: { value in
+            // クリア前の入力欄から遅れて届いた変換結果は反映しない
+            if currentID == fieldID { text = value }
+        })
+        return TextField(searchLabel, text: query,
+                         prompt: Text("探して無ければ追加").font(.system(size: min(promptSize, 19))).foregroundColor(.secondary))
+            .focused(focused)
+            .submitLabel(onSubmit == nil ? .search : .done)
+            .onSubmit {
+                focused.wrappedValue = false
+                onSubmit?()
+            }
+            .frame(minHeight: 44)
+            .id(currentID)
+    }
+
+    private func clear() {
+        // 入力欄を作り直し、日本語キーボードの変換途中の文字も消す
+        fieldID += 1
+        focused.wrappedValue = false
+        text = ""
     }
 }
 
@@ -166,7 +898,6 @@ struct StoreEditor: View {
     @State private var address: String
     @State private var phone: String
     @State private var archived: Bool
-    @State private var clearTemplate = false
     @State private var error: String?
 
     init(store: Store? = nil, name: String = "", onSave: @escaping (Store) -> Void = { _ in }) {
@@ -181,16 +912,19 @@ struct StoreEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("店舗情報") {
+                Section {
                     CatalogNameField(title: "店舗名", name: $name)
                     TextField("住所", text: $address).textContentType(.fullStreetAddress)
                     TextField("電話番号", text: $phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
+                } header: {
+                    panelHeading("店舗情報")
                 }
                 if store != nil {
                     Section {
-                        Toggle("アーカイブ", isOn: $archived)
-                        if store?.pricingData != nil {
-                            Toggle("保存した価格入力欄を解除", isOn: $clearTemplate)
+                        Toggle(isOn: $archived) {
+                            Text("アーカイブ（非表示にする）")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
                         }
                     }
                 }
@@ -213,7 +947,6 @@ struct StoreEditor: View {
         item.address = clean(address)
         item.phone = clean(phone)
         item.archived = archived
-        if clearTemplate { item.pricingData = nil }
         if store == nil { context.insert(item) }
         do {
             try context.save()
@@ -232,9 +965,533 @@ private struct CatalogNameField: View {
 
     var body: some View {
         let count = clean(name).count
-        TextField(title, text: $name)
-        Text(16 < count ? "16文字以内に短くしてください（\(count)文字）" : "\(count) / 16文字")
-            .font(.caption)
-            .foregroundStyle(16 < count ? Color.red : Color.secondary)
+        OneLineNameField(title: title, text: $name)
+        // 文字数は上限を超えたときだけ知らせる
+        if 16 < count {
+            Text("16文字以内に短くしてください（\(count)文字）")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+    }
+}
+
+// MARK: - 設定
+
+/// App Store の評価ページに使う ID。公開前で ID が無いあいだは、OS の評価依頼で代用する
+private let appStoreID: String? = nil
+/// 取扱説明のページ
+private let guideURLString = "https://docs.azukid.com/jp/sumpo/Sokone/sokone.html"
+
+/// 設定画面。バックアップの書き出し・読み込みと、アプリの情報をまとめる
+private struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private var versionLine: String? {
+        // 表示用バージョンとビルド番号をドットでつなぐ
+        let info = Bundle.main.infoDictionary
+        guard let short = info?["CFBundleShortVersionString"] as? String else { return nil }
+        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return "Version \(short)" }
+        return "Version \(short).\(build)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    BackupExportRow()
+                    BackupImportRow()
+                } header: {
+                    panelHeading("バックアップ")
+                }
+                Section {
+                    GuideRow()
+                    ReviewRow()
+                } header: {
+                    panelHeading("アプリについて")
+                } footer: {
+                    if let versionLine {
+                        Text(versionLine)
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
+                    }
+                }
+            }
+            .navigationTitle("設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
+                }
+            }
+        }
+    }
+}
+
+/// 設定画面の操作行。アイコン・太字の見出し・補足を並べる
+private struct SettingsRowLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    var note: LocalizedStringKey?
+    var busy = false
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(title).font(.body.weight(.bold))
+                    if busy { ProgressView().scaleEffect(0.8) }
+                }
+                if let note {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: systemImage).symbolRenderingMode(.hierarchical)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: バックアップ
+
+/// バックアップファイルの中身。端末に保存している全項目をそのまま持つ
+private struct SokoneBackup: Codable {
+    static let productName = "Sokone"
+    static let currentVersion = 1
+
+    var productName: String
+    var version: Int
+    var exportedAt: Date
+    var products: [ProductBackup]
+    var tags: [TagBackup]
+    var stores: [StoreBackup]
+    var records: [RecordBackup]
+
+    struct ProductBackup: Codable {
+        var id: UUID
+        var name: String
+        var capacity: String
+        var unit: String
+        var listPrice: Int?
+        var target: Int?
+        var priceTaxRate: Int?
+        var priceContentData: Data?
+        var lastSelectedStoreID: UUID?
+        var tagNames: String?
+        var manualOrder: Int?
+        var memo: String?
+        var viewCount: Int?
+        var archived: Bool
+    }
+
+    struct TagBackup: Codable {
+        var key: String
+        var name: String
+    }
+
+    struct StoreBackup: Codable {
+        var id: UUID
+        var name: String
+        var address: String
+        var phone: String
+        var archived: Bool
+        var pricingData: Data?
+    }
+
+    struct RecordBackup: Codable {
+        var id: UUID
+        var productID: UUID
+        var storeID: UUID
+        var day: Int
+        var listPrice: Int?
+        var inputData: Data
+        var resultData: Data
+        var quantity: Int
+        var total: Int
+        var effectiveTotal: Int
+        var isDirect: Bool
+        var wasPurchased: Bool?
+        var calculationVersion: Int
+        var createdAt: Date
+    }
+}
+
+private extension SokoneBackup.ProductBackup {
+    init(_ p: Product) {
+        self.init(id: p.id, name: p.name, capacity: p.capacity, unit: p.unit, listPrice: p.listPrice, target: p.target,
+                  priceTaxRate: p.priceTaxRate, priceContentData: p.priceContentData,
+                  lastSelectedStoreID: p.lastSelectedStoreID, tagNames: p.tagNames, manualOrder: p.manualOrder,
+                  memo: p.memo, viewCount: p.viewCount, archived: p.archived)
+    }
+
+    func apply(to p: Product) {
+        p.name = name
+        p.capacity = capacity
+        p.unit = unit
+        p.listPrice = listPrice
+        p.target = target
+        p.priceTaxRate = priceTaxRate
+        p.priceContentData = priceContentData
+        p.lastSelectedStoreID = lastSelectedStoreID
+        p.tagNames = tagNames
+        p.manualOrder = manualOrder
+        p.memo = memo
+        p.viewCount = viewCount
+        p.archived = archived
+    }
+}
+
+private extension SokoneBackup.StoreBackup {
+    init(_ s: Store) {
+        self.init(id: s.id, name: s.name, address: s.address, phone: s.phone, archived: s.archived,
+                  pricingData: s.pricingData)
+    }
+
+    func apply(to s: Store) {
+        s.name = name
+        s.address = address
+        s.phone = phone
+        s.archived = archived
+        s.pricingData = pricingData
+    }
+}
+
+private extension SokoneBackup.RecordBackup {
+    init(_ r: PriceRecord) {
+        self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day, listPrice: r.listPrice,
+                  inputData: r.inputData, resultData: r.resultData, quantity: r.quantity, total: r.total,
+                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased,
+                  calculationVersion: r.calculationVersion, createdAt: r.createdAt)
+    }
+
+    func makeRecord() -> PriceRecord {
+        PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
+                    inputData: inputData, resultData: resultData, quantity: quantity, total: total,
+                    effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased,
+                    calculationVersion: calculationVersion, createdAt: createdAt)
+    }
+
+    func apply(to r: PriceRecord) {
+        r.productID = productID
+        r.storeID = storeID
+        r.day = day
+        r.listPrice = listPrice
+        r.inputData = inputData
+        r.resultData = resultData
+        r.quantity = quantity
+        r.total = total
+        r.effectiveTotal = effectiveTotal
+        r.isDirect = isDirect
+        r.wasPurchased = wasPurchased
+        r.calculationVersion = calculationVersion
+        r.createdAt = createdAt
+    }
+}
+
+/// 全ての記録を1つのファイルに書き出し、共有シートで保存先を選んでもらう
+private struct BackupExportRow: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var shareURL: URL?
+    @State private var errorMessage: String?
+    @State private var isExporting = false
+
+    var body: some View {
+        Button(action: startExport) {
+            SettingsRowLabel(title: isExporting ? "書き出し中…" : "全ての記録を書き出す（バックアップ）",
+                             systemImage: "square.and.arrow.up",
+                             note: "機種変更のときは、このファイルを新しい端末で読み込みます",
+                             busy: isExporting)
+        }
+        .disabled(isExporting)
+        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { cleanup() } })) {
+            if let shareURL {
+                ActivityView(activityItems: [shareURL]).ignoresSafeArea()
+            }
+        }
+        .alert("書き出せませんでした", isPresented: Binding(get: { errorMessage != nil },
+                                                    set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func startExport() {
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            do {
+                // modelContext はメインアクターのため、読み出しはここで行う
+                let products: [SokoneBackup.ProductBackup] =
+                    try modelContext.fetch(FetchDescriptor<Product>()).map { SokoneBackup.ProductBackup($0) }
+                let tags: [SokoneBackup.TagBackup] =
+                    try modelContext.fetch(FetchDescriptor<ProductTag>()).map { SokoneBackup.TagBackup(key: $0.key, name: $0.name) }
+                let stores: [SokoneBackup.StoreBackup] =
+                    try modelContext.fetch(FetchDescriptor<Store>()).map { SokoneBackup.StoreBackup($0) }
+                let records: [SokoneBackup.RecordBackup] =
+                    try modelContext.fetch(FetchDescriptor<PriceRecord>()).map { SokoneBackup.RecordBackup($0) }
+                let backup = SokoneBackup(productName: SokoneBackup.productName, version: SokoneBackup.currentVersion,
+                                          exportedAt: .now, products: products, tags: tags, stores: stores, records: records)
+                // JSON への変換とファイル書き込みは画面を止めないよう裏で行う
+                shareURL = try await Task.detached(priority: .userInitiated) {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    let data = try encoder.encode(backup)
+                    let formatter = DateFormatter()
+                    // ファイル名は端末の言語・暦の設定に左右されず、西暦の数字で付ける
+                    formatter.locale = Locale(identifier: "en_US_POSIX")
+                    formatter.calendar = Calendar(identifier: .gregorian)
+                    formatter.dateFormat = "yyyyMMdd_HHmmss"
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("Sokone_Backup_\(formatter.string(from: .now))")
+                        .appendingPathExtension("json")
+                    try data.write(to: url, options: [.atomic])
+                    return url
+                }.value
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isExporting = false
+        }
+    }
+
+    private func cleanup() {
+        // 共有を終えたら一時ファイルを消す
+        if let shareURL { try? FileManager.default.removeItem(at: shareURL) }
+        shareURL = nil
+    }
+}
+
+/// バックアップを読み込む。同じ記録は上書きし、無い記録は追加する
+private struct BackupImportRow: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var isPresentingImporter = false
+    @State private var result: ImportResult?
+
+    private struct ImportResult: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
+    private enum ImportError: LocalizedError {
+        case notBackup, newerVersion
+
+        var errorDescription: String? {
+            switch self {
+            case .notBackup: "底値メモのバックアップではありません"
+            case .newerVersion: "新しいバージョンの底値メモで書き出したファイルです\n\nアプリを更新してから読み込んでください"
+            }
+        }
+    }
+
+    var body: some View {
+        Button { isPresentingImporter = true } label: {
+            SettingsRowLabel(title: "バックアップを読み込む", systemImage: "square.and.arrow.down",
+                             note: "同じ記録は上書きし、無い記録は追加します")
+        }
+        .fileImporter(isPresented: $isPresentingImporter, allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { selection in
+            switch selection {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    result = .init(title: "読み込みました", message: try importBackup(from: readData(from: url)))
+                } catch {
+                    result = .init(title: "読み込めませんでした", message: error.localizedDescription)
+                }
+            case .failure(let error):
+                result = .init(title: "読み込めませんでした", message: error.localizedDescription)
+            }
+        }
+        .alert(item: $result) { result in
+            Alert(title: Text(result.title), message: Text(result.message), dismissButton: .default(Text("OK")))
+        }
+    }
+
+    /// iCloud Drive などの外部ファイルも読めるよう、ファイル協調を通して一時領域へ写してから読む
+    private func readData(from url: URL) throws -> Data {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let fileManager = FileManager.default
+        let temporaryURL = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+        var coordinatorError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readingURL in
+            do { try fileManager.copyItem(at: readingURL, to: temporaryURL) } catch { copyError = error }
+        }
+        if let coordinatorError { throw coordinatorError }
+        if let copyError { throw copyError }
+        return try Data(contentsOf: temporaryURL)
+    }
+
+    /// ID（タグは検索キー）で照合して上書きし、無ければ追加する。結果の件数を返す
+    private func importBackup(from data: Data) throws -> String {
+        let backup: SokoneBackup
+        do {
+            backup = try JSONDecoder().decode(SokoneBackup.self, from: data)
+        } catch {
+            throw ImportError.notBackup
+        }
+        guard backup.productName == SokoneBackup.productName else { throw ImportError.notBackup }
+        guard backup.version <= SokoneBackup.currentVersion else { throw ImportError.newerVersion }
+
+        // 保存に失敗したとき取り込み分だけを取り消せるよう、それまでの編集を先に保存する
+        if modelContext.hasChanges { try modelContext.save() }
+
+        let products = Dictionary(try modelContext.fetch(FetchDescriptor<Product>()).map { ($0.id, $0) },
+                                  uniquingKeysWith: { first, _ in first })
+        for item in backup.products {
+            if let product = products[item.id] {
+                item.apply(to: product)
+            } else {
+                let product = Product(name: item.name)
+                product.id = item.id
+                item.apply(to: product)
+                modelContext.insert(product)
+            }
+        }
+
+        let tags = Dictionary(try modelContext.fetch(FetchDescriptor<ProductTag>()).map { ($0.key, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        for item in backup.tags {
+            // タグは名前の候補なので件数には数えない
+            if let tag = tags[item.key] {
+                tag.name = item.name
+            } else {
+                let tag = ProductTag(name: item.name)
+                tag.key = item.key
+                modelContext.insert(tag)
+            }
+        }
+
+        let stores = Dictionary(try modelContext.fetch(FetchDescriptor<Store>()).map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        for item in backup.stores {
+            if let store = stores[item.id] {
+                item.apply(to: store)
+            } else {
+                let store = Store(name: item.name)
+                store.id = item.id
+                item.apply(to: store)
+                modelContext.insert(store)
+            }
+        }
+
+        let records = Dictionary(try modelContext.fetch(FetchDescriptor<PriceRecord>()).map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        var recordAdded = 0, recordUpdated = 0
+        for item in backup.records {
+            if let record = records[item.id] {
+                item.apply(to: record)
+                recordUpdated += 1
+            } else {
+                modelContext.insert(item.makeRecord())
+                recordAdded += 1
+            }
+        }
+
+        do {
+            try modelContext.save()
+        } catch {
+            // 保存できなかった取り込み分は画面に残さない
+            modelContext.rollback()
+            throw error
+        }
+        return "商品 \(backup.products.count)件・店舗 \(backup.stores.count)件\n\n価格の記録 \(backup.records.count)件（追加 \(recordAdded)・上書き \(recordUpdated)）"
+    }
+}
+
+/// 共有シート
+private struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// MARK: アプリについて
+
+/// 取扱説明をアプリ内の Safari で開く。ページが見つからないときは知らせる
+private struct GuideRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var guideURL: URL?
+    @State private var isChecking = false
+    @State private var showsUnavailable = false
+
+    var body: some View {
+        Button { Task { await openGuide() } } label: {
+            SettingsRowLabel(title: "取扱説明", systemImage: "book", busy: isChecking)
+        }
+        .disabled(isChecking)
+        .sheet(isPresented: Binding(get: { guideURL != nil }, set: { if !$0 { guideURL = nil } })) {
+            if let guideURL { SafariView(url: guideURL).ignoresSafeArea() }
+        }
+        .alert("取扱説明を開けませんでした", isPresented: $showsUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("通信できる状態で、もう一度お試しください")
+        }
+    }
+
+    /// 文字の大きさを取扱説明のページへ渡す
+    private var url: URL? {
+        guard var components = URLComponents(string: guideURLString) else { return nil }
+        let scale = dynamicTypeSize <= .xLarge ? "standard" : dynamicTypeSize <= .xxxLarge ? "large" : "xLarge"
+        components.queryItems = [URLQueryItem(name: "fontScale", value: scale)]
+        return components.url
+    }
+
+    @MainActor
+    private func openGuide() async {
+        guard !isChecking, let url else { return }
+        isChecking = true
+        defer { isChecking = false }
+        // 開く前にページがあるかを確かめ、無ければ空のページを見せずに知らせる
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 5
+        let available: Bool
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            available = ((response as? HTTPURLResponse)?.statusCode ?? 200) < 400
+        } catch {
+            available = false
+        }
+        if available { guideURL = url } else { showsUnavailable = true }
+    }
+}
+
+private struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+
+/// アプリを評価する。App Store のレビュー入力欄を直接開く
+private struct ReviewRow: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.requestReview) private var requestReview
+
+    var body: some View {
+        Button {
+            // requestReview は表示するかを OS が決めるため、ID があれば App Store を直接開く
+            if let appStoreID, let url = URL(string: "itms-apps://apps.apple.com/app/id\(appStoreID)?action=write-review") {
+                openURL(url)
+            } else {
+                requestReview()
+            }
+        } label: {
+            SettingsRowLabel(title: "アプリを評価する", systemImage: "star",
+                             note: "ご要望やご提案もレビューにお書きください")
+        }
     }
 }

@@ -10,9 +10,15 @@ struct SokoneApp: App {
     private let cleanupInterval: TimeInterval = 7 * 24 * 60 * 60
     // アカウントや同期を使わず端末に保存する
     private let storage: Result<ModelContainer, Error> = Result {
-        let schema = Schema([Product.self, Store.self, PriceRecord.self])
+        // タグ名を商品への割り当てと別に保存する
+        let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
         let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         return try ModelContainer(for: schema, configurations: [configuration])
+    }
+
+    init() {
+        // ナビゲーションタイトルは内容より目立たないよう、少し薄くする（ライト・ダークとも追従する）
+        UINavigationBar.appearance().titleTextAttributes = [.foregroundColor: UIColor.label.withAlphaComponent(0.6)]
     }
 
     var body: some Scene {

@@ -15,6 +15,7 @@
 		3BC8CABF4BE914831A9DE360 /* PriceKeypadSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B5A52E7D27BD22654D86329 /* PriceKeypadSheet.swift */; };
 		6338481D1AED7E6186B122BB /* Records.swift in Sources */ = {isa = PBXBuildFile; fileRef = 344B578787EF370A0D4AC784 /* Records.swift */; };
 		7799DA8860423693CCFDA4C7 /* EntryControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3585CA0AE07F91C4C00A54B6 /* EntryControls.swift */; };
+		82C585A199F647C097E65AA0 /* TagManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82C585A199F647C097E65AA1 /* TagManagement.swift */; };
 		8AD12B313AD4991B25C301D2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5F78B1F82AD14F1171376FEC /* Assets.xcassets */; };
 		91D25B26AA60C269047A74FA /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 8C3E1A66E2B6A9CB48FB2EF3 /* InfoPlist.xcstrings */; };
 		B502C7E4199CC26E941546B9 /* NumericKeypad.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C1177791C2AA0A83952B8D /* NumericKeypad.swift */; };
@@ -34,6 +35,7 @@
 		559ED9716525D4C473E61765 /* ProductDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductDetail.swift; sourceTree = "<group>"; };
 		5F78B1F82AD14F1171376FEC /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		62624F0D49F96330A755D2EE /* CatalogViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogViews.swift; sourceTree = "<group>"; };
+		82C585A199F647C097E65AA1 /* TagManagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagManagement.swift; sourceTree = "<group>"; };
 		84384C7774F5FF5E51ED75AE /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		8C3E1A66E2B6A9CB48FB2EF3 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AZFlowLayout.swift; sourceTree = "<group>"; };
@@ -70,6 +72,7 @@
 				62624F0D49F96330A755D2EE /* CatalogViews.swift */,
 				E7755E9E5F1D0DE1CDCFD7B9 /* PriceEditor.swift */,
 				559ED9716525D4C473E61765 /* ProductDetail.swift */,
+				82C585A199F647C097E65AA1 /* TagManagement.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -215,6 +218,7 @@
 				F45E57366028BCD964C33ACB /* ProductDetail.swift in Sources */,
 				6338481D1AED7E6186B122BB /* Records.swift in Sources */,
 				376DC69B5D2CD7C8BFE712C2 /* SokoneApp.swift in Sources */,
+				82C585A199F647C097E65AA0 /* TagManagement.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -231,6 +235,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5C2UYK6F45;
 				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -255,6 +260,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5C2UYK6F45;
 				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
 				LD_RUNPATH_SEARCH_PATHS = (
