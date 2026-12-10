@@ -43,6 +43,11 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var memo: String
     @State private var calculationVersion: Int
     @State private var initialDraft: Draft
+    @State private var checkedStoreLocation = false
+    @State private var selectedStoreManually = false
+    @State private var suggestedStoreID: UUID?
+    @State private var openedPriceInput = false
+    @State private var preserveSuggestedStorePricing = false
 
     init(product: Product? = nil, priorStore: Store? = nil, priorRate: Int? = nil, record: PriceRecord? = nil,
          recordsPurchase: Bool = false,
@@ -129,7 +134,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
     private var hasPrice: Bool { !clean(input.mode == .automatic ? input.price : input.directPrice).isEmpty }
-    // 店舗が分からない場合も「不明」として保存できる
+    // 店舗が分からない場合も「未選択」として保存できる
     private var canSave: Bool { product != nil && (try? preview.get()) != nil }
 
     private var hasChanges: Bool {
@@ -147,6 +152,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 .modifier(EditorNavigation(title: record == nil ? "新しい記録" : "記録を編集",
                                            hasChanges: hasChanges, canSave: canSave,
                                            onCancel: { dismiss() }, onSave: save))
+                // 新しい記録を開いたときに、iOSの許可に従って店舗を推定する
+                .task { await suggestStoreByLocation() }
         }
     }
 
@@ -251,8 +258,11 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private func storePicker(_ scroll: ScrollViewProxy) -> some View {
-        CatalogPicker(title: "店舗", choices: stores.map(\.choice), fixedChoice: Store.unknownChoice,
-                      selected: store?.id ?? Store.unknownID, compact: !isEstimate,
+        let selected = store?.id ?? Store.unknownID
+        return CatalogPicker(title: "店舗", choices: stores.map(\.choice), fixedChoice: Store.unknownChoice,
+                      selected: selected, compact: !isEstimate,
+                      selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
+                      helpText: storeHelpText,
                       onSearchFocus: { scroll.scrollTo("店舗", anchor: .top) }, onSelect: selectStore,
                       onCreate: { name in
                           let item = Store(name: name)
@@ -260,6 +270,20 @@ struct PriceEditor<AdditionalContent: View>: View {
                       }) { request in
             StoreEditor(store: stores.first { $0.id == request.choice?.id }, name: request.name) { request.onSave($0.id) }
         }
+    }
+
+    // 店舗の探し方と新規記録での初期選択を同じヘルプにまとめる
+    private var storeHelpText: LocalizedStringKey {
+        """
+        **店舗を探す・追加する**
+        検索欄に店名を入力して候補から選びます。一致する店舗がなければ「＋」で追加できます。登録済みの店舗は「編集」から変更できます。
+
+        **場所から店舗を選ぶ**
+        位置情報を許可すると、新しい記録を開いたときに、近くの店舗が自動で選ばれます。許可はiOSの設定で変更できます。
+
+        **場所から判断できないとき**
+        位置情報が使えないときや条件を満たす候補がないときは、その商品で前回選んだ店舗を表示します。引き継げる店舗がなければ「未選択」になります。どの候補もタップして変更できます。
+        """
     }
 
     private var estimateSection: some View {
@@ -317,7 +341,9 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
                                 sheetTitle: sheetTitle,
                                 amountFont: isEstimate ? .body : .title3.weight(.semibold),
-                                opensAutomatically: recordsPurchase && record == nil && !hasPrice) {
+                                opensAutomatically: recordsPurchase && record == nil && !hasPrice
+                                    && checkedStoreLocation,
+                                onOpen: { openedPriceInput = true }) {
             rememberProductPriceSettings()
             if isEstimate { celebrateIfNeeded() }
         }
@@ -370,12 +396,42 @@ struct PriceEditor<AdditionalContent: View>: View {
     private func selectStore(_ id: UUID) {
         let item = findStore(id)
         guard id == Store.unknownID || item != nil else { return }
+        selectedStoreManually = true
+        suggestedStoreID = nil
         if item?.archived != true { rememberStoreSelection(id) }
+        if id != storeID { preserveSuggestedStorePricing = false }
+        applyStore(id, item: item, canUpdateInput: true)
+    }
+
+    private func suggestStoreByLocation() async {
+        guard recordsPurchase, record == nil, !checkedStoreLocation else { return }
+        guard !selectedStoreManually else {
+            checkedStoreLocation = true
+            return
+        }
+        // 位置が後から届いても、ユーザーが選んだ店舗は上書きしない
+        let location = await StoreLocationRequest.locate(asksPermission: true)
+        guard !Task.isCancelled else { return }
+        checkedStoreLocation = true
+        let activeIDs = Set(stores.lazy.filter { !$0.archived }.map(\.id))
+        guard !selectedStoreManually, let location,
+              let id = StoreLocationHistory.preferredStore(near: location, in: context, including: activeIDs) else { return }
+        suggestedStoreID = id
+        // 価格入力を先に手動で開いていたら、その計算条件を別店舗にコピーしない
+        preserveSuggestedStorePricing = openedPriceInput && id != storeID
+        applyStore(id, item: findStore(id), canUpdateInput: !openedPriceInput)
+        // 自動選択だけで、キャンセルが必要な変更があった扱いにしない
+        initialDraft = Draft(storeID: id, day: initialDraft.day, wasPurchased: initialDraft.wasPurchased,
+                             memo: initialDraft.memo, input: openedPriceInput ? initialDraft.input : input,
+                             calculationVersion: initialDraft.calculationVersion)
+    }
+
+    private func applyStore(_ id: UUID, item: Store?, canUpdateInput: Bool) {
         guard id != storeID else { return }
         let hadTemplate = store?.pricing != nil
         storeID = id
         // 記録用の店舗を選び直しても、すでに比較した価格の条件は保持する
-        if record == nil && !hasPrice && input.adjustments.allSatisfy({ clean($0.input).isEmpty }) {
+        if canUpdateInput && record == nil && !hasPrice && input.adjustments.allSatisfy({ clean($0.input).isEmpty }) {
             if let template = item?.pricing {
                 input.adjustments = template.currentAdjustments
             } else if hadTemplate {
@@ -439,6 +495,8 @@ struct PriceEditor<AdditionalContent: View>: View {
             if let record {
                 let encodedInput = try JSONEncoder().encode(input.selectedInput)
                 let encodedResult = try JSONEncoder().encode(result)
+                // 別の店舗に修正した記録は、以前の店舗選択の根拠から外す
+                if record.storeID != selectedStoreID { record.storeLocationData = nil }
                 record.storeID = selectedStoreID
                 record.day = day
                 record.inputData = encodedInput
@@ -453,15 +511,26 @@ struct PriceEditor<AdditionalContent: View>: View {
                 savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                               listPrice: product.listPrice, input: input, result: result)
                 context.insert(savedRecord)
+                product.lastSelectedStoreID = selectedStoreID
             }
             // 自動計算の入力設定は、価格記録と一緒に店舗へ保存する
-            if input.mode == .automatic, let store {
+            if input.mode == .automatic, let store, !preserveSuggestedStorePricing {
                 store.pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
             }
             // 確認しただけの価格は購入回数に含めない
             savedRecord.wasPurchased = wasPurchased
             savedRecord.memo = PriceRecord.normalizedMemo(memo)
             try context.save()
+            if record == nil {
+                // 手動の選択と、候補がつかず未選択で保存した記録を学習に使う
+                let countsAsVote = selectedStoreManually || (selectedStoreID == Store.unknownID && suggestedStoreID == nil)
+                let recordID = savedRecord.id
+                let container = context.container
+                Task {
+                    await StoreLocationHistory.capture(recordID: recordID, storeID: selectedStoreID,
+                                                       countsAsVote: countsAsVote, in: container)
+                }
+            }
             if isEstimate {
                 // 店舗設定の保存有無にかかわらず、確定した価格記録を一覧へ通知する
                 onRecordSaved(savedRecord)
@@ -499,6 +568,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         wasPurchased = false
         memo = ""
         preparingRecord = false
+        selectedStoreManually = false
         error = nil
         celebrated = false
         showSparkles = false

@@ -24,6 +24,8 @@
 	<string>1</string>
 	<key>GADApplicationIdentifier</key>
 	<string>$(ADMOB_APP_ID)</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>近くの店舗を選ぶために位置情報を使い、記録を保存した場所を端末内に保存します。</string>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

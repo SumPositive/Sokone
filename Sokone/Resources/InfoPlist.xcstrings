@@ -24,6 +24,18 @@
           }
         }
       }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "comment" : "Privacy - Location When In Use Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "近くの店舗を選ぶために位置情報を使い、記録を保存した場所を端末内に保存します。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

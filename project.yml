@@ -25,6 +25,7 @@ targets:
         CFBundleDisplayName: 底値メモ
         AppStoreID: "6844071227"
         GADApplicationIdentifier: $(ADMOB_APP_ID)
+        NSLocationWhenInUseUsageDescription: 近くの店舗を選ぶために位置情報を使い、記録を保存した場所を端末内に保存します。
         SokoneBannerAdUnitID: $(ADMOB_BANNER_UNIT_ID)
         SKAdNetworkItems:
           - SKAdNetworkIdentifier: cstr6suwn9.skadnetwork

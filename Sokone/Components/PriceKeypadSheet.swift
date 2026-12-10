@@ -14,6 +14,7 @@ struct PriceKeypadField: View {
     var sheetTitle: LocalizedStringKey = "今日の価格"
     var amountFont: Font = .body
     var opensAutomatically = false
+    var onOpen: () -> Void = {}
     let onConfirm: () -> Void
     @AppStorage("priceKeypadTaxBasis") private var preferredTaxBasis: TaxBasis = .excluding
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -77,6 +78,7 @@ struct PriceKeypadField: View {
 
     private func openSheet() {
         // 自動表示とタップで同じ初期の高さを使う
+        onOpen()
         checkedInitialPresentation = true
         keypadDetent = opensExpanded ? .large : .custom(PriceKeypadLayout.self)
         showing = true

@@ -76,9 +76,9 @@ final class ProductTag {
 
 @Model
 final class Store {
-    // 「不明」は店舗マスターに作らず、記録に固定のIDを保存する
+    // 「未選択」は店舗マスターに作らず、旧記録と同じ固定IDを使う
     static let unknownID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    static var unknownName: String { String(localized: "不明") }
+    static var unknownName: String { String(localized: "未選択") }
 
     @Attribute(.unique) var id: UUID
     var name: String
@@ -119,6 +119,8 @@ final class PriceRecord {
     var wasPurchased: Bool?
     // 既存の価格記録にはメモがないため、任意項目として保存する
     var memo: String?
+    // 店舗選択に使う測位結果。書き出す価格記録には含めない
+    var storeLocationData: Data?
     var calculationVersion = 1
     var createdAt: Date
 
@@ -181,6 +183,12 @@ final class PriceRecord {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         try context.delete(model: PriceRecord.self, where: #Predicate { $0.day < cutoff })
+        let locationCutoff = StoreLocationHistory.expirationCutoff()
+        let expiredLocations = FetchDescriptor<PriceRecord>(predicate: #Predicate {
+            $0.storeLocationData != nil && $0.createdAt < locationCutoff && cutoff <= $0.day
+        })
+        // 価格の履歴は残し、保存から90日を過ぎた位置だけを取り除く
+        for record in try context.fetch(expiredLocations) { record.storeLocationData = nil }
         try context.save()
     }
 }

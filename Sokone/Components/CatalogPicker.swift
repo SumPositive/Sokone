@@ -44,6 +44,8 @@ struct CatalogPicker<Editor: View>: View {
     private let fixedChoice: CatalogChoice?
     var selected: UUID?
     private let compact: Bool
+    private let selectionNote: LocalizedStringKey?
+    private let helpText: LocalizedStringKey?
     let onSearchFocus: () -> Void
     let onSelect: (UUID) -> Void
     /// 名前だけで登録して ID を返す。失敗時は nil（追加画面で入力し直す）
@@ -59,7 +61,8 @@ struct CatalogPicker<Editor: View>: View {
     private let addIconName = "plus.circle.fill"
 
     init(title: String, choices: [CatalogChoice], fixedChoice: CatalogChoice? = nil,
-         selected: UUID? = nil, compact: Bool = false,
+         selected: UUID? = nil, compact: Bool = false, selectionNote: LocalizedStringKey? = nil,
+         helpText: LocalizedStringKey? = nil,
          onSearchFocus: @escaping () -> Void = {}, onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping (String) -> UUID?,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
@@ -68,6 +71,8 @@ struct CatalogPicker<Editor: View>: View {
         self.fixedChoice = fixedChoice
         self.selected = selected
         self.compact = compact
+        self.selectionNote = selectionNote
+        self.helpText = helpText
         self.onSearchFocus = onSearchFocus
         self.onSelect = onSelect
         self.onCreate = onCreate
@@ -98,6 +103,12 @@ struct CatalogPicker<Editor: View>: View {
                 VStack(alignment: .leading, spacing: compact ? 4 : 10) {
                     searchBar
                     candidates(visible, in: available)
+                    // 初期選択の理由を候補の下に短く表示する
+                    if let selectionNote {
+                        Label(selectionNote, systemImage: "location")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, compact ? 6 : 12)
@@ -116,7 +127,8 @@ struct CatalogPicker<Editor: View>: View {
             case .manage:
                 CatalogManagement(title: title, choices: choices, editor: editor)
             case .help:
-                HelpTextSheet(text: "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
+                // 店舗などに固有の説明があれば、その内容を表示する
+                HelpTextSheet(text: helpText ?? "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
             }
         }
         .task(id: searchFocused) {

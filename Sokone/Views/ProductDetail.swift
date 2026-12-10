@@ -787,7 +787,7 @@ struct PriceHistoryChart: View {
         let recordPoints = showsRecentDays ? recordPoints(filtered) : []
         let bandBottom = showsRecentDays ? points.map(\.price).min() : nil
         let storeIDs = Set(records.filter { $0.comparablePrice != nil }.map(\.storeID))
-        // 「不明」の記録も、ほかの店舗と同じようにグラフで絞り込める
+        // 「未選択」の記録も、ほかの店舗と同じようにグラフで絞り込める
         let choices = (storeIDs.contains(Store.unknownID) ? [Store.unknownChoice] : [])
             + stores.filter { storeIDs.contains($0.id) }.map(\.choice)
         VStack(alignment: .leading, spacing: 12) {

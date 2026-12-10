@@ -3,6 +3,7 @@
 //  同名の候補を容量と住所で見分けられるようにする
 //
 
+import CoreLocation
 import SafariServices
 import StoreKit
 import SwiftData
@@ -933,7 +934,7 @@ struct StoreEditor: View {
     @State private var error: String?
 
     private var canSave: Bool {
-        // 「不明」は新規登録や改名に使わず、同名の旧データはそのまま編集できる
+        // 「未選択」は固定候補の名前として予約し、同名の既存データは編集できる
         let key = searchKey(name)
         return (1...16).contains(clean(name).count)
             && (key != searchKey(Store.unknownName) || key == store.map { searchKey($0.name) })
@@ -1025,6 +1026,21 @@ private let guideURLString = "https://docs.azukid.com/jp/sumpo/Sokone/sokone.htm
 /// 設定画面。バックアップの書き出し・読み込みと、アプリの情報をまとめる
 private struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var locationAuthorization: CLAuthorizationStatus = .notDetermined
+
+    // iOSが返す位置情報の許可状態を設定ボタンの下段に表示する
+    private var locationAuthorizationNote: LocalizedStringKey {
+        switch locationAuthorization {
+        case .notDetermined: "現在の許可：確認が必要"
+        case .restricted: "現在の許可：制限あり"
+        case .denied: "現在の許可：なし"
+        case .authorizedAlways: "現在の許可：常に許可"
+        case .authorizedWhenInUse: "現在の許可：アプリの使用中"
+        @unknown default: "現在の許可：確認できません"
+        }
+    }
 
     private var versionLine: String? {
         // 表示用バージョンとビルド番号をドットでつなぐ
@@ -1037,6 +1053,18 @@ private struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        // 位置情報の許可はiOSのアプリ設定から変更する
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } label: {
+                        SettingsRowLabel(title: "位置情報取得の許可を変更する", systemImage: "location",
+                                         note: locationAuthorizationNote)
+                    }
+                } footer: {
+                    // ボタンの下に位置情報の用途を表示する
+                    Text("店舗の自動選択に使用します")
+                }
                 Section {
                     BackupExportRow()
                     BackupImportRow()
@@ -1060,6 +1088,10 @@ private struct SettingsView: View {
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                // シートを開いた時と、iOSの設定から戻った時に許可状態を読み直す
+                if phase == .active { locationAuthorization = CLLocationManager().authorizationStatus }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
@@ -1216,6 +1248,8 @@ private extension SokoneBackup.RecordBackup {
     }
 
     func apply(to r: PriceRecord) {
+        // 取り込みで店舗や保存時刻が変わったら、元の端末内の測位結果を無効にする
+        if r.storeID != storeID || r.createdAt != createdAt { r.storeLocationData = nil }
         r.productID = productID
         r.storeID = storeID
         r.day = day
