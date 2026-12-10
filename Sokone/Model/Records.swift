@@ -209,6 +209,14 @@ extension ModelContext {
 // 日付を暦日の整数として保存し、端末のタイムゾーン変更で記録日がずれないようにする
 struct RecordDay {
     static let calendar = Calendar(identifier: .gregorian)
+
+    // 表示言語と地域を保ち、ロケールの暦も西暦にそろえる
+    static func gregorianLocale(_ locale: Locale) -> Locale {
+        var components = Locale.Components(locale: locale)
+        components.calendar = .gregorian
+        return Locale(components: components)
+    }
+
     private static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
@@ -256,36 +264,33 @@ struct PriceTrendReference {
         case bottom, buyTime, expensive
     }
 
-    let recent: [PriceRecord]
+    let chartRecords: [PriceRecord]
     let bottom: Decimal?
     let buyTimeCeiling: Decimal?
-    static let maximumDays = 10
+    static let comparisonDays = 10
     private static let purchaseLookbackDays = 90
     private static let maximumPurchases = 5
 
     init(_ records: [PriceRecord], through day: Int) {
-        var recent: [PriceRecord] = []
+        var chartRecords: [PriceRecord] = []
         var dayCount = 0
         var bottom: Decimal?
         var purchases: [Decimal] = []
         let purchaseStart = RecordDay.offset(day, by: 1 - Self.purchaseLookbackDays)
         for record in records.sorted(by: { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }) where record.day <= day {
             guard let price = record.comparablePrice else { continue }
-            // 記録のある直近10日分を対象にし、同じ日の記録はすべて含める
-            let sameDay = recent.last?.day == record.day
-            let includesDay = sameDay || dayCount < Self.maximumDays
-            if includesDay {
-                recent.append(record)
+            // 描画範囲は画面幅で決め、判定の底値は記録がある直近10日分から求める
+            if chartRecords.last?.day != record.day { dayCount += 1 }
+            chartRecords.append(record)
+            if dayCount <= Self.comparisonDays {
                 bottom = min(bottom ?? price, price)
-                if !sameDay { dayCount += 1 }
             }
             // グラフの範囲とは別に、比較日を含む90日間の購入を新しい順に最大5件拾う
             if purchaseStart <= record.day, purchases.count < Self.maximumPurchases, record.wasPurchased == true {
                 purchases.append(price)
             }
-            if !includesDay && (purchases.count == Self.maximumPurchases || record.day < purchaseStart) { break }
         }
-        self.recent = recent
+        self.chartRecords = chartRecords
         self.bottom = bottom
         // 2件なら平均、3件以上なら中央値。端数は丸めず判定に使う
         buyTimeCeiling = 2 <= purchases.count ? middlePrice(of: purchases.sorted()) : nil

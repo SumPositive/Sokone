@@ -5,6 +5,7 @@
 
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct PriceEditor<AdditionalContent: View>: View {
     private struct Draft: Equatable {
@@ -19,6 +20,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
     @Query private var records: [PriceRecord]
@@ -31,6 +33,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     private let productID: UUID?
     @State private var storeID: UUID
     @State private var date: Date
+    @State private var showingCalendar = false
     @State private var input: PriceInput
     @State private var error: String?
     @State private var confirmingRecordDeletion = false
@@ -247,12 +250,38 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private var datePicker: some View {
         // 日付選択のボタンには曜日が出ないため、横に曜日を添える
-        HStack {
+        let dateLocale = RecordDay.gregorianLocale(locale)
+        let format = Date.FormatStyle(date: .numeric, time: .omitted, locale: dateLocale,
+                                      calendar: RecordDay.calendar, timeZone: RecordDay.calendar.timeZone)
+        let dateLabel = date.formatted(format)
+        return HStack {
             Text("日付")
             Spacer(minLength: 8)
-            DatePicker("日付", selection: $date, displayedComponents: .date)
-                .labelsHidden()
-                .environment(\.calendar, RecordDay.calendar)
+            Button {
+                showingCalendar = true
+            } label: {
+                Text(verbatim: dateLabel)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("日付")
+            .accessibilityValue(dateLabel)
+            .popover(isPresented: $showingCalendar) {
+                ScrollView {
+                    RecordDateCalendar(date: date, locale: dateLocale) { selected in
+                        date = selected
+                        showingCalendar = false
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(12)
+                }
+                .frame(idealWidth: 350, idealHeight: 390)
+                // 高さが限られる横向きではシートに切り替える
+                .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
+                .presentationDetents([.height(410), .large])
+            }
             Text(RecordDay.weekdayLabel(date)).foregroundStyle(.secondary).accessibilityHidden(true)
         }
     }
@@ -306,7 +335,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             let price = value.taxInclusiveUnitPrice
             let history = records.filter { $0.productID == productID && $0.id != record?.id }
             let reference = PriceTrendReference(history, through: RecordDay.key(date))
-            if !reference.recent.isEmpty {
+            if !reference.chartRecords.isEmpty {
                 if let verdict = reference.verdict(for: price) {
                     let display = priceVerdict(verdict)
                     HStack(spacing: 3) {
@@ -317,7 +346,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
-                PriceHistoryChart(records: reference.recent, stores: [], showsRecentDays: true,
+                PriceHistoryChart(records: reference.chartRecords, stores: [], showsRecentDays: true,
                                   buyTimeCeiling: reference.buyTimeCeiling, comparisonPrice: price)
                     .padding(.top, 4)
             }
@@ -574,5 +603,63 @@ struct PriceEditor<AdditionalContent: View>: View {
         celebrated = false
         showSparkles = false
         didSave = false
+    }
+}
+
+// 選択中の日を押し直したときも、日付を確定して閉じるカレンダー
+private struct RecordDateCalendar: UIViewRepresentable {
+    let date: Date
+    let locale: Locale
+    let onSelect: (Date) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeUIView(context: Context) -> UICalendarView {
+        let view = UICalendarView()
+        view.locale = locale
+        view.calendar = RecordDay.calendar
+        let components = RecordDay.calendar.dateComponents([.year, .month, .day], from: date)
+        // 複数選択用の通知を使い、選択中の日のタップも拾う
+        let selection = UICalendarSelectionMultiDate(delegate: context.coordinator)
+        view.selectionBehavior = selection
+        selection.setSelectedDates([components], animated: false)
+        view.setVisibleDateComponents(components, animated: false)
+        return view
+    }
+
+    func updateUIView(_ view: UICalendarView, context: Context) {
+        context.coordinator.onSelect = onSelect
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UICalendarView, context: Context) -> CGSize? {
+        // iPad でも1か月分の幅に収め、行数に応じて高さを決める
+        let width = min(proposal.width ?? 350, 380)
+        let fitting = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
+        let height = uiView.systemLayoutSizeFitting(fitting, withHorizontalFittingPriority: .required,
+                                                   verticalFittingPriority: .fittingSizeLevel).height
+        return CGSize(width: width, height: height)
+    }
+
+    final class Coordinator: NSObject, UICalendarSelectionMultiDateDelegate {
+        var onSelect: (Date) -> Void
+
+        init(onSelect: @escaping (Date) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        func multiDateSelection(_ selection: UICalendarSelectionMultiDate, didSelectDate components: DateComponents) {
+            confirm(components)
+        }
+
+        func multiDateSelection(_ selection: UICalendarSelectionMultiDate, didDeselectDate components: DateComponents) {
+            confirm(components)
+        }
+
+        private func confirm(_ components: DateComponents) {
+            guard let date = RecordDay.calendar.date(from: components) else { return }
+            onSelect(date)
+        }
     }
 }
