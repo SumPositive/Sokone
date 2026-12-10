@@ -29,6 +29,15 @@ func yenInput(_ text: String) -> Int? {
     return Int(value)
 }
 
+// 表示価格と実質価格は円未満を小数第2位まで入力できる
+func priceInput(_ text: String) -> Decimal? {
+    let number = searchKey(text).replacingOccurrences(of: ",", with: "")
+    let parts = number.split(separator: ".", omittingEmptySubsequences: false)
+    guard let whole = parts.first, (1...9).contains(whole.count),
+          parts.count == 1 || (parts.count == 2 && (1...2).contains(parts[1].count)) else { return nil }
+    return unsignedDecimal(number)
+}
+
 func yen(_ value: Decimal) -> String {
     // 価格の円未満の端数も、小数第2位まで表示する
     let format = Decimal.FormatStyle(locale: .init(identifier: "ja_JP")).precision(.fractionLength(0...2))
@@ -161,29 +170,13 @@ enum PriceCalculationStep: CaseIterable {
     }
 }
 
-enum PriceBasis: String, CaseIterable {
-    case item = "1点"
-    case weight = "100g"
-    case volume = "100mL"
-    case piece = "1個"
-
-    var label: String { "\(rawValue)あたり" }
-}
-
-enum ContentUnit: String, CaseIterable, Codable {
+// 旧記録とバックアップのデータを読み書きするため、保存用の型は残す
+enum ContentUnit: String, Codable {
     case grams = "g"
     case kilograms = "kg"
     case milliliters = "mL"
     case liters = "L"
     case pieces = "個"
-
-    var basis: PriceBasis {
-        switch self {
-        case .grams, .kilograms: .weight
-        case .milliliters, .liters: .volume
-        case .pieces: .piece
-        }
-    }
 }
 
 struct PriceContent: Codable, Equatable {
@@ -207,16 +200,6 @@ struct PriceContent: Codable, Equatable {
                       unit: try values.decode(ContentUnit.self, forKey: .unit))
         }
     }
-
-    // 1パッケージに含まれる比較単位の数を求める
-    var basisCount: Decimal? {
-        guard let amount = unsignedDecimal(amount), 0 < amount else { return nil }
-        switch unit {
-        case .grams, .milliliters: return amount / 100
-        case .kilograms, .liters: return amount * 10
-        case .pieces: return yenInput(self.amount).map { Decimal($0) }
-        }
-    }
 }
 
 struct PriceInput: Codable, Equatable {
@@ -233,11 +216,6 @@ struct PriceInput: Codable, Equatable {
     var directRedeemed = ""
     var directEarned = ""
     var content: PriceContent?
-
-    var validContent: PriceContent? {
-        guard let content, content.basisCount != nil else { return nil }
-        return content
-    }
 
     // 基本の値引きは店頭表示の税区分にかかわらず、消費税を足す前に置く
     static func standardAdjustments() -> [Adjustment] {
@@ -321,7 +299,6 @@ struct PriceInput: Codable, Equatable {
     // 保存する方式の入力だけを記録する
     var selectedInput: Self {
         var result = self
-        result.content = validContent
         if mode == .automatic {
             result.directPrice = ""
             result.directAfterPoints = false
@@ -354,22 +331,10 @@ struct PriceResult: Codable {
     var taxAmount: Decimal?
     var content: PriceContent?
 
-    var contentBasis: PriceBasis? {
-        guard let content, content.basisCount != nil else { return nil }
-        return content.unit.basis
-    }
-
     var paid: Decimal { total - Decimal(redeemed) }
     var effectiveTotal: Decimal { total - Decimal(earned) }
     // 値引き後に支払う税込額を、記録の比較に使う
     var taxInclusiveUnitPrice: Decimal { total / Decimal(quantity) }
-
-    func price(for basis: PriceBasis) -> Decimal? {
-        if basis == .item { return taxInclusiveUnitPrice }
-        // 補充用などで複数パッケージを買う場合は、合計内容量で割る
-        guard let content, content.unit.basis == basis, let count = content.basisCount else { return nil }
-        return total / (count * Decimal(quantity))
-    }
 }
 
 enum PriceError: LocalizedError {
@@ -385,9 +350,14 @@ enum PriceEntryLimits {
     static let maximumTaxRate = 30
     static let minimumDiscount = Decimal(1) / 10
     static let maximumDiscount = Decimal(999) / 10
-    static let minimumContent: Decimal = 1
     static let maximumPayment: Decimal = 1_999_999
     static var paymentLimitMessage: String { "支払額は\(yen(maximumPayment))以下にしてください" }
+
+    static func allowsPriceInput(_ text: String) -> Bool {
+        // 入力途中の小数点を許し、金額の上限と小数桁を確認する
+        let number = text.last == "." ? String(text.dropLast()) : text
+        return priceInput(number).map { $0 <= maximumInput } ?? false
+    }
 
     static func allowsInput(_ text: String, minimum: Decimal = 0, maximum: Decimal, decimal: Bool) -> Bool {
         // 小数点を押した直後は、小数点の前までの値で上限を判定する
@@ -419,18 +389,18 @@ enum PriceCalculator {
 
         switch input.mode {
         case .direct:
-            guard let entered = yenInput(input.directPrice) else { throw PriceError.message("商品別の税込額を入力してください") }
+            guard let entered = priceInput(input.directPrice) else { throw PriceError.message("商品別の税込額を入力してください") }
             if input.directAfterPoints && clean(input.directRedeemed).isEmpty {
                 throw PriceError.message("この商品に使ったポイント払いの金額を入力してください")
             }
             redeemed = Decimal(try optionalYen(input.directRedeemed, title: "ポイント払い"))
             earned = Decimal(try optionalYen(input.directEarned, title: "獲得ポイント"))
-            total = Decimal(entered) + (input.directAfterPoints ? redeemed : 0)
+            total = entered + (input.directAfterPoints ? redeemed : 0)
             lines.append(PriceLine(title: "値引き後の税込額", amount: total))
         case .automatic:
-            guard let entered = yenInput(input.price) else { throw PriceError.message("表示価格を円で入力してください") }
+            guard let entered = priceInput(input.price) else { throw PriceError.message("表示価格を円で入力してください") }
             let count = Decimal(quantity)
-            let displayed = Decimal(entered) * (input.bundled ? 1 : count)
+            let displayed = entered * (input.bundled ? 1 : count)
             let convertsIncludedTax = 3 <= version && input.tax == .including
             let addsTax = input.tax == .excluding || convertsIncludedTax
             if 3 <= version, !(0...100).contains(input.rate) {
@@ -475,7 +445,7 @@ enum PriceCalculator {
         return PriceResult(quantity: quantity, total: total,
                            redeemed: NSDecimalNumber(decimal: redeemed).intValue,
                            earned: NSDecimalNumber(decimal: earned).intValue, lines: lines, taxAmount: taxAmount,
-                           content: input.validContent)
+                           content: input.content)
     }
 
     private static func optionalYen(_ text: String, title: String) throws -> Int {

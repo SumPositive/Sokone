@@ -9,12 +9,12 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension Product {
-    var choice: CatalogChoice { CatalogChoice(id: id, name: name, detail: packageLabel, archived: archived) }
-}
-
 extension Store {
     var choice: CatalogChoice { CatalogChoice(id: id, name: name, detail: address, archived: archived) }
+    // 店舗の選択やグラフの絞り込みで同じ固定候補を使う
+    static var unknownChoice: CatalogChoice {
+        CatalogChoice(id: unknownID, name: unknownName, detail: "", archived: false)
+    }
 }
 
 extension ModelContext {
@@ -181,6 +181,8 @@ struct CatalogHome: View {
     @State private var tagFilter: TagFilter = .all
     @State private var editorRequest: CatalogEditRequest?
     @State private var showingTagManagement = false
+    @State private var showingTagHelp = false
+    @State private var showingProductHelp = false
 
     private var activeProducts: [Product] { products.filter { !$0.archived } }
 
@@ -252,8 +254,12 @@ struct CatalogHome: View {
                 }
                 .listRowInsets(compactRowInsets)
             } header: {
-                HStack {
+                HStack(spacing: 7) {
                     panelHeading("タグ")
+                    panelHelpButton("タグのヘルプ") {
+                        searchFocused = false
+                        showingTagHelp = true
+                    }
                     Spacer()
                     TagEditButton {
                         searchFocused = false
@@ -278,8 +284,12 @@ struct CatalogHome: View {
                 }
                 .onMove(perform: sortOrder == .manual ? { moveProducts($0, to: $1, in: rows) } : nil)
             } header: {
-                HStack {
+                HStack(spacing: 7) {
                     panelHeading("商品")
+                    panelHelpButton("商品登録のヘルプ") {
+                        searchFocused = false
+                        showingProductHelp = true
+                    }
                     Spacer()
                     if sortOrder == .manual && (1 < rows.count || productEditMode.isEditing) {
                         Button(productEditMode.isEditing ? "完了" : "並べ替え", action: toggleProductEditMode)
@@ -313,13 +323,41 @@ struct CatalogHome: View {
         .sheet(isPresented: $showingTagManagement) {
             TagManagementSheet(draftNames: .constant([]), onEdit: updateTagFilter)
         }
+        .sheet(isPresented: $showingTagHelp) {
+            HelpTextSheet(text: """
+                **タグで商品を分類する**
+                一つの商品に複数のタグを付けられます。たとえば冷凍餃子に「冷凍」と「お気に入り」を付けると、どちらのタグからでも商品を探せます。
+
+                商品名をタップして編集画面を開き、「タグ」欄で付けたいタグを選んで保存します。選んだタグをもう一度タップすると外せます。候補にないタグは、名前を入力して「＋」で追加できます。
+
+                **商品一覧を絞り込む**
+                一覧の上でタグをタップすると、そのタグが付いた商品だけを表示します。「すべて」で絞り込みを解除し、「タグなし」でタグが一つも付いていない商品を表示します。タグパネル下のハンドルを上下に動かすと、表示する行数を調整できます。
+
+                **タグを管理する**
+                「タグ」見出しの右にある「編集」から、タグの追加・名前の変更・削除ができます。タグを削除すると、商品からもそのタグが外れます。
+                """)
+        }
+        .sheet(isPresented: $showingProductHelp) {
+            HelpTextSheet(text: """
+                **商品の登録方法**
+                「探して無ければ追加」に商品名を入力します。一覧に同じ商品があれば、その商品を使います。見つからなければ、16文字以内の商品名を入力して右の「＋」をタップします。
+
+                登録後に開く商品編集画面で、必要に応じてメモやタグを追加できます。
+
+                **価格の比較方法**
+                内容量の増減を考慮して「100gあたり」などで比較する方法も検討しました。買い物のたびに内容量を確認して入力する手間がかかるため、商品1パッケージ分の税込価格で比較します。
+
+                内容量が増減しても、同じ商品として価格を記録できます。内容量の違いを残したいときは、価格記録のメモに書いておけます。
+                """)
+        }
         .sheet(item: $editorRequest) { request in
+            // 新規追加を保存したときだけ検索欄を消す
             ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name,
-                          initialTags: request.choice == nil ? tagsForNewProduct : []) { _ in
+                          initialTags: request.choice == nil ? tagsForNewProduct : [], onSave: { _ in
                 if request.choice == nil {
                     search = ""
                 }
-            }
+            })
         }
     }
 
@@ -422,7 +460,8 @@ struct CatalogHome: View {
         }
         return products.map { product in
             let summary = history[product.id]
-            return ProductRow(product: product, purchases: summary?.purchases ?? 0, price: summary?.latest?.taxInclusiveUnitPrice)
+            return ProductRow(product: product, purchases: summary?.purchases ?? 0,
+                              price: summary?.latest?.comparablePrice)
         }.sorted(by: ordered)
     }
 
@@ -502,7 +541,7 @@ struct CatalogHome: View {
                 }
             }
             if let memo = product.memo, !memo.isEmpty {
-                // メモは買い値カプセルの下まで、セル全体の幅で最大2行表示する
+                // メモは買い値の下でセル幅いっぱいに折り返す
                 let note = Text(memo).font(.footnote).foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -585,6 +624,19 @@ struct CatalogHome: View {
     }
 }
 
+// 商品一覧と商品編集で、見出しのヘルプボタンの外観をそろえる
+private func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: "questionmark.circle")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(width: 36, height: 32, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+    .buttonStyle(.borderless)
+    .accessibilityLabel(Text(label))
+}
+
 struct ProductEditor: View {
     private static let memoLimit = 200
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
@@ -605,6 +657,7 @@ struct ProductEditor: View {
     @FocusState private var tagSearchFocused: Bool
     @State private var archived: Bool
     @State private var showingArchiveHelp = false
+    @State private var showingTagHelp = false
     @State private var showingTagManagement = false
     @State private var error: String?
 
@@ -644,6 +697,15 @@ struct ProductEditor: View {
                 NavigationStack { editorForm }
             }
         }
+        .sheet(isPresented: $showingTagHelp) {
+            HelpTextSheet(text: """
+                **既存のタグを付ける**
+                タグ名をタップすると選択でき、もう一度タップすると外せます。一つの商品に複数のタグを付けられます。選び終えたら商品編集画面の「保存」をタップします。
+
+                **新しいタグを登録して付ける**
+                「探して無ければ追加」に16文字以内のタグ名を入力します。同じ名前のタグがなければ、右の「＋」をタップします。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
+                """)
+        }
         .sheet(isPresented: $showingArchiveHelp) {
             HelpTextSheet(text: """
                 **アーカイブとは**
@@ -675,7 +737,7 @@ struct ProductEditor: View {
                     if 16 < clean(name).count {
                         Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
                     }
-                    memoField
+                    MemoField(text: $memo, limit: Self.memoLimit)
                 }
             } header: {
                 panelHeading("商品")
@@ -721,30 +783,6 @@ struct ProductEditor: View {
                                    onCancel: { dismiss() }, onSave: save))
     }
 
-    private var memoField: some View {
-        // 複数行と日本語入力に対応するエディタを使い、空欄の案内はタップを受け取らないようにする
-        TextEditor(text: $memo)
-            .scrollContentBackground(.hidden)
-            .frame(minHeight: 80)
-            .accessibilityLabel("メモ")
-            .overlay(alignment: .topLeading) {
-                if memo.isEmpty {
-                    Text("メモ").foregroundStyle(.secondary)
-                        .padding(.leading, 5)
-                        .padding(.top, 8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-            .onChange(of: memo) { _, value in
-                // 改行や絵文字を含め、Swiftの文字単位で200文字まで保持する
-                if Self.memoLimit < value.count { memo = String(value.prefix(Self.memoLimit)) }
-            }
-    }
-
     private var tagSection: some View {
         let candidate = clean(tagSearch)
         let keyword = searchKey(candidate)
@@ -778,8 +816,12 @@ struct ProductEditor: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(spacing: 7) {
                 panelHeading("タグ")
+                panelHelpButton("タグ登録のヘルプ") {
+                    tagSearchFocused = false
+                    showingTagHelp = true
+                }
                 Spacer()
                 TagEditButton { showingTagManagement = true }
             }
@@ -900,6 +942,13 @@ struct StoreEditor: View {
     @State private var archived: Bool
     @State private var error: String?
 
+    private var canSave: Bool {
+        // 「不明」は新規登録や改名に使わず、同名の旧データはそのまま編集できる
+        let key = searchKey(name)
+        return (1...16).contains(clean(name).count)
+            && (key != searchKey(Store.unknownName) || key == store.map { searchKey($0.name) })
+    }
+
     init(store: Store? = nil, name: String = "", onSave: @escaping (Store) -> Void = { _ in }) {
         self.store = store
         self.onSave = onSave
@@ -935,13 +984,14 @@ struct StoreEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save).disabled(!(1...16).contains(clean(name).count))
+                    Button("保存", action: save).disabled(!canSave)
                 }
             }
         }
     }
 
     private func save() {
+        guard canSave else { return }
         let item = store ?? Store(name: clean(name))
         item.name = clean(name)
         item.address = clean(address)
@@ -1114,6 +1164,7 @@ private struct SokoneBackup: Codable {
         var effectiveTotal: Int
         var isDirect: Bool
         var wasPurchased: Bool?
+        var memo: String?
         var calculationVersion: Int
         var createdAt: Date
     }
@@ -1163,14 +1214,14 @@ private extension SokoneBackup.RecordBackup {
     init(_ r: PriceRecord) {
         self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day, listPrice: r.listPrice,
                   inputData: r.inputData, resultData: r.resultData, quantity: r.quantity, total: r.total,
-                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased,
+                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased, memo: r.memo,
                   calculationVersion: r.calculationVersion, createdAt: r.createdAt)
     }
 
     func makeRecord() -> PriceRecord {
         PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
                     inputData: inputData, resultData: resultData, quantity: quantity, total: total,
-                    effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased,
+                    effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased, memo: memo,
                     calculationVersion: calculationVersion, createdAt: createdAt)
     }
 
@@ -1186,6 +1237,7 @@ private extension SokoneBackup.RecordBackup {
         r.effectiveTotal = effectiveTotal
         r.isDirect = isDirect
         r.wasPurchased = wasPurchased
+        r.memo = PriceRecord.normalizedMemo(memo)
         r.calculationVersion = calculationVersion
         r.createdAt = createdAt
     }
@@ -1371,7 +1423,8 @@ private struct BackupImportRow: View {
 
         let stores = Dictionary(try modelContext.fetch(FetchDescriptor<Store>()).map { ($0.id, $0) },
                                 uniquingKeysWith: { first, _ in first })
-        for item in backup.stores {
+        // 固定候補のIDは店舗マスターとして復元しない
+        for item in backup.stores where item.id != Store.unknownID {
             if let store = stores[item.id] {
                 item.apply(to: store)
             } else {

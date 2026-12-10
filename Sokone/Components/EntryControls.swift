@@ -66,6 +66,37 @@ func decimalText(_ string: String) -> Text {
 
 func yenText(_ value: Int) -> Text { yenText(Decimal(value)) }
 
+// 商品メモと記録メモで、入力欄の見た目と文字数制限をそろえる
+struct MemoField: View {
+    @Binding var text: String
+    let limit: Int
+    var minHeight: CGFloat = 80
+
+    var body: some View {
+        // 複数行と日本語入力に対応するエディタを使い、空欄の案内はタップを受け取らないようにする
+        TextEditor(text: $text)
+            .scrollContentBackground(.hidden)
+            .frame(minHeight: minHeight)
+            .accessibilityLabel("メモ")
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("メモ").foregroundStyle(.secondary)
+                        .padding(.leading, 5)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            .onChange(of: text) { _, value in
+                // 改行や絵文字を含め、Swiftの文字単位で上限まで保持する
+                if limit < value.count { text = String(value.prefix(limit)) }
+            }
+    }
+}
+
 // 商品・タグ・店舗のパネル見出しを同じ書式で表示する
 func panelHeading(_ title: LocalizedStringKey) -> some View {
     Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)

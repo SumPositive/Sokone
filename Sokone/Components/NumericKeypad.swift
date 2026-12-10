@@ -27,29 +27,29 @@ struct NumericKeypad: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let explicitCompact: Bool?
-    /// 指定時は最終行の中央に補助キーを置き、0を左端に移す
-    private let centerAuxiliary: (title: String, disabled: Bool)?
+    // 価格入力では小数点と00のキーを表示し、小数点は入力先に応じて有効にする
+    private let decimalKeyEnabled: Bool?
     /// 最終行の右端に置くキー（nilなら空ける）
     let trailingKey: NumericKeypadTrailingKey?
     private let onClear: (() -> Void)?
-    private let maximumKeyHeight: CGFloat?
+    private let fixedKeyHeight: CGFloat?
     private let keySpacing: CGFloat?
     let onKey: (NumericKeypadKey) -> Void
 
     init(
         compact: Bool? = nil,
-        centerAuxiliary: (title: String, disabled: Bool)? = nil,
+        decimalKeyEnabled: Bool? = nil,
         trailingKey: NumericKeypadTrailingKey? = nil,
         onClear: (() -> Void)? = nil,
-        maximumKeyHeight: CGFloat? = nil,
+        fixedKeyHeight: CGFloat? = nil,
         keySpacing: CGFloat? = nil,
         onKey: @escaping (NumericKeypadKey) -> Void
     ) {
         self.explicitCompact = compact
-        self.centerAuxiliary = centerAuxiliary
+        self.decimalKeyEnabled = decimalKeyEnabled
         self.trailingKey = trailingKey
         self.onClear = onClear
-        self.maximumKeyHeight = maximumKeyHeight
+        self.fixedKeyHeight = fixedKeyHeight
         self.keySpacing = keySpacing
         self.onKey = onKey
     }
@@ -68,19 +68,13 @@ struct NumericKeypad: View {
         UIScreen.main.bounds.height <= 700
     }
 
-    /// 低い画面ではキー1つあたりの高さをさらに削って4段を収める。
-    /// 文字サイズ設定には引き続き追従させたいので、上限だけを与える
-    private var keyHeightLimit: CGFloat? {
-        // シートの実寸から上限が渡された場合は、その高さを優先する
-        if let maximumKeyHeight { return maximumKeyHeight }
-        return Self.isShortScreen ? 44 : nil
+    // 価格シートから共通の行高が渡されたら、全キーを入力セルと同じ高さにする
+    private var assignedKeyHeight: CGFloat? {
+        fixedKeyHeight ?? (Self.isShortScreen ? 44 : nil)
     }
 
-    /// 実際に使うキーの高さ
     private var keyHeight: CGFloat {
-        let base = compact ? scaledCompactHeight : scaledHeight
-        guard let limit = keyHeightLimit else { return base }
-        return min(base, limit)
+        assignedKeyHeight ?? (compact ? scaledCompactHeight : scaledHeight)
     }
 
     @ScaledMetric(relativeTo: .title) private var scaledHeight: CGFloat = 56
@@ -97,52 +91,56 @@ struct NumericKeypad: View {
             // 価格入力の編集キーを数字と同じ列に揃える
             if let onClear {
                 HStack(spacing: spacing) {
-                    KeypadAuxiliarySymbolButton(systemImage: "minus.circle", compact: compact, heightLimit: keyHeightLimit, action: onClear)
+                    KeypadAuxiliarySymbolButton(systemImage: "minus.circle", compact: compact, height: assignedKeyHeight, action: onClear)
                         .accessibilityLabel("消去")
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 0)
-                        .accessibilityHidden(true)
-                    KeypadDeleteButton(compact: compact, heightLimit: keyHeightLimit) { onKey(.delete) }
+                    if let decimalKeyEnabled {
+                        KeypadDigitButton(label: ".", compact: compact, height: assignedKeyHeight) { onKey(.auxiliary(".")) }
+                            .disabled(!decimalKeyEnabled)
+                            .accessibilityLabel("小数点")
+                    } else {
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 0)
+                            .accessibilityHidden(true)
+                    }
+                    KeypadDeleteButton(compact: compact, height: assignedKeyHeight) { onKey(.delete) }
                         .accessibilityLabel("1桁削除")
                 }
             }
             ForEach(rows, id: \.self) { row in
                 HStack(spacing: spacing) {
                     ForEach(row, id: \.self) { digit in
-                        KeypadDigitButton(label: "\(digit)", compact: compact, heightLimit: keyHeightLimit) { onKey(.digit(digit)) }
+                        KeypadDigitButton(label: "\(digit)", compact: compact, height: assignedKeyHeight) { onKey(.digit(digit)) }
                     }
                 }
             }
 
             // 価格シートでは左から0、補助キー、「次へ」の順に並べる
             HStack(spacing: spacing) {
-                if centerAuxiliary == nil {
-                    KeypadDeleteButton(compact: compact, heightLimit: keyHeightLimit) { onKey(.delete) }
+                if decimalKeyEnabled == nil {
+                    KeypadDeleteButton(compact: compact, height: assignedKeyHeight) { onKey(.delete) }
                 }
 
-                KeypadDigitButton(label: "0", compact: compact, heightLimit: keyHeightLimit) { onKey(.digit(0)) }
+                KeypadDigitButton(label: "0", compact: compact, height: assignedKeyHeight) { onKey(.digit(0)) }
 
-                if let centerAuxiliary {
-                    KeypadAuxiliaryButton(label: centerAuxiliary.title, compact: compact, heightLimit: keyHeightLimit) {
-                        onKey(.auxiliary(centerAuxiliary.title))
-                    }
-                    .disabled(centerAuxiliary.disabled)
+                if decimalKeyEnabled != nil {
+                    KeypadDigitButton(label: "00", compact: compact, height: assignedKeyHeight) { onKey(.auxiliary("00")) }
                 }
 
                 switch trailingKey {
                 case .auxiliary(let title, let disabled):
-                    KeypadAuxiliaryButton(label: title, compact: compact, heightLimit: keyHeightLimit) {
+                    KeypadAuxiliaryButton(label: title, compact: compact, height: assignedKeyHeight) {
                         onKey(.auxiliary(title))
                     }
                     .disabled(disabled)
                 case .sign:
-                    KeypadAuxiliarySymbolButton(systemImage: "plus.forwardslash.minus", compact: compact, heightLimit: keyHeightLimit) {
+                    KeypadAuxiliarySymbolButton(systemImage: "plus.forwardslash.minus", compact: compact, height: assignedKeyHeight) {
                         onKey(.toggleSign)
                     }
                     .accessibilityLabel("符号を反転")
                 case .next(let disabled):
-                    KeypadAuxiliaryButton(label: "次へ", compact: compact, heightLimit: keyHeightLimit) { onKey(.next) }
+                    KeypadAuxiliaryButton(label: "次へ", systemImage: "arrow.down.circle",
+                                          compact: compact, height: assignedKeyHeight) { onKey(.next) }
                         .disabled(disabled)
                 case nil:
                     Color.clear
@@ -197,20 +195,21 @@ private extension View {
         modifier(KeypadPressBehavior(action: action))
     }
 
-    // 高さが限られるキーでも、文字を収めて押せる範囲を揃える
-    func keypadFrame(minHeight: CGFloat, heightLimit: CGFloat?) -> some View {
+    // 高さの指定がある場合はキーのタップ範囲も同じ高さにする
+    func keypadFrame(minHeight: CGFloat, height: CGFloat?) -> some View {
         lineLimit(1)
             .minimumScaleFactor(0.65)
-            .frame(maxWidth: .infinity, minHeight: min(minHeight, heightLimit ?? minHeight), maxHeight: heightLimit)
+            .frame(maxWidth: .infinity, minHeight: height ?? minHeight, maxHeight: height)
     }
 }
 
 private struct KeypadDigitButton: View {
     let label: String
     let compact: Bool
-    let heightLimit: CGFloat?
+    let height: CGFloat?
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .title) private var scaledHeight: CGFloat = 56
     @ScaledMetric(relativeTo: .title2) private var scaledCompactHeight: CGFloat = 52
 
@@ -221,7 +220,8 @@ private struct KeypadDigitButton: View {
         Text(label)
             .font(font)
             .monospacedDigit()
-            .keypadFrame(minHeight: minHeight, heightLimit: heightLimit)
+            .foregroundStyle(isEnabled ? Color.primary : Color(uiColor: .tertiaryLabel))
+            .keypadFrame(minHeight: minHeight, height: height)
             .background(Color(.tertiarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .keypadPress(action: action)
@@ -232,8 +232,9 @@ private struct KeypadDigitButton: View {
 
 private struct KeypadAuxiliaryButton: View {
     let label: String
+    var systemImage: String? = nil
     let compact: Bool
-    let heightLimit: CGFloat?
+    let height: CGFloat?
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
@@ -245,15 +246,26 @@ private struct KeypadAuxiliaryButton: View {
     private var font: Font { compact ? .title3.weight(.medium) : .title2.weight(.medium) }
 
     var body: some View {
-        Text(label)
-            .font(font)
-            .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
-            .keypadFrame(minHeight: minHeight, heightLimit: heightLimit)
-            .background(Color(.quaternarySystemFill))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .keypadPress(action: action)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(label)
+        Group {
+            if let systemImage {
+                // 次へキーは丸付きの下矢印の右に、小さく名前を置く
+                HStack(spacing: 5) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: min(24, (height ?? minHeight) * 0.48), weight: .medium))
+                    Text(label).font(.caption.weight(.medium))
+                }
+            } else {
+                Text(label).font(font)
+            }
+        }
+        .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
+        .keypadFrame(minHeight: minHeight, height: height)
+        .background(Color(.quaternarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .keypadPress(action: action)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(label)
     }
 }
 
@@ -261,7 +273,7 @@ private struct KeypadAuxiliaryButton: View {
 private struct KeypadAuxiliarySymbolButton: View {
     let systemImage: String
     let compact: Bool
-    let heightLimit: CGFloat?
+    let height: CGFloat?
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
@@ -276,7 +288,7 @@ private struct KeypadAuxiliarySymbolButton: View {
         Image(systemName: systemImage)
             .font(font)
             .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
-            .keypadFrame(minHeight: minHeight, heightLimit: heightLimit)
+            .keypadFrame(minHeight: minHeight, height: height)
             .background(Color(.quaternarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .keypadPress(action: action)
@@ -286,7 +298,7 @@ private struct KeypadAuxiliarySymbolButton: View {
 
 private struct KeypadDeleteButton: View {
     let compact: Bool
-    let heightLimit: CGFloat?
+    let height: CGFloat?
     let action: () -> Void
 
     @ScaledMetric(relativeTo: .title2) private var scaledHeight: CGFloat = 56
@@ -300,7 +312,7 @@ private struct KeypadDeleteButton: View {
             .font(font)
             // 数字と役割が違うことを示すため、補助キーと同じアクセント色にする
             .foregroundStyle(Color.accentColor)
-            .keypadFrame(minHeight: minHeight, heightLimit: heightLimit)
+            .keypadFrame(minHeight: minHeight, height: height)
             .background(Color(.quaternarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .keypadPress(action: action)

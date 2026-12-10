@@ -12,9 +12,16 @@ struct PriceKeypadField: View {
     // 仮入力と買い値の記録で、同じ支払額欄にそれぞれの画面名を使う
     var paymentTitle: LocalizedStringKey = "今日の価格（支払額）"
     var sheetTitle: LocalizedStringKey = "今日の価格"
+    var opensAutomatically = false
     let onConfirm: () -> Void
     @AppStorage("priceKeypadTaxBasis") private var preferredTaxBasis: TaxBasis = .excluding
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showing = false
+    @State private var checkedInitialPresentation = false
+    @State private var keypadDetent: PresentationDetent = .custom(PriceKeypadLayout.self)
+
+    // 小さい画面や大きな文字設定では、入力欄を優先して最初から最大まで開く
+    private var opensExpanded: Bool { UIScreen.main.bounds.height <= 700 || dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
         let direct = input.mode == .direct
@@ -27,11 +34,9 @@ struct PriceKeypadField: View {
             amount = (try? PriceCalculator.calculate(input, version: calculationVersion)).map { yen($0.total) }
         } else {
             title = direct ? "支払額（税込）" : "表示価格（\(input.tax.rawValue)）"
-            amount = yenInput(enteredAmount).map { yen($0) }
+            amount = priceInput(enteredAmount).map { yen($0) }
         }
-        return Button {
-            showing = true
-        } label: {
+        return Button(action: openSheet) {
             LabeledContent(title) {
                 (amount.map(decimalText) ?? Text("入力 円"))
                     .monospacedDigit()
@@ -41,6 +46,13 @@ struct PriceKeypadField: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .task(id: opensAutomatically) {
+            guard opensAutomatically, !checkedInitialPresentation else { return }
+            // 新しい記録への画面遷移を待ち、シートが先に開いたように見えるのを防ぐ
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard !Task.isCancelled, !checkedInitialPresentation else { return }
+            openSheet()
+        }
         .sheet(isPresented: $showing) {
             let initial = initialSheetInput
             PriceKeypadSheet(input: initial, calculationVersion: calculationVersion, title: sheetTitle) { draft in
@@ -54,9 +66,18 @@ struct PriceKeypadField: View {
                 showing = false
                 onConfirm()
             }
-            .presentationDetents([.custom(PriceKeypadLayout.self)])
+            .presentationDetents(opensExpanded ? [.large] : [.custom(PriceKeypadLayout.self), .large],
+                                 selection: $keypadDetent)
             .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
         }
+    }
+
+    private func openSheet() {
+        // 自動表示とタップで同じ初期の高さを使う
+        checkedInitialPresentation = true
+        keypadDetent = opensExpanded ? .large : .custom(PriceKeypadLayout.self)
+        showing = true
     }
 
     private var initialSheetInput: PriceInput {
@@ -68,7 +89,9 @@ struct PriceKeypadField: View {
 }
 
 private enum PriceKeypadLayout: CustomPresentationDetent {
-    static let cellHeight: CGFloat = 44
+    // 初期のシート高さを見積もるための行高。展開時の行高には上限を設けない
+    static let initialRowHeight: CGFloat = 54
+    static let minimumRowHeight: CGFloat = 44
     static let cellSpacing: CGFloat = 3
     static let keypadSpacing: CGFloat = 6
     static let keypadRows: CGFloat = 5
@@ -77,15 +100,17 @@ private enum PriceKeypadLayout: CustomPresentationDetent {
     static var verticalGaps: CGFloat { keypadRows * keypadSpacing + 2 * verticalPadding }
 
     static func height(in context: Context) -> CGFloat? {
-        // 初回表示から入力欄8行とテンキー5段の高さを確保する
+        // 入力セルとテンキーが収まる高さを見積もる
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.dynamicTypeSize))
-        let rowHeight = max(cellHeight, UIFontMetrics(forTextStyle: .body).scaledValue(for: cellHeight, compatibleWith: traits))
-        let keyHeight = UIFontMetrics(forTextStyle: .title1).scaledValue(for: 56, compatibleWith: traits)
+        let rowHeight = max(initialRowHeight, UIFontMetrics(forTextStyle: .body).scaledValue(for: initialRowHeight, compatibleWith: traits))
         let headerAllowance: CGFloat = 68
-        let required = headerAllowance + 8 * rowHeight + 7 * cellSpacing + keypadRows * keyHeight + verticalGaps
+        let required = headerAllowance + (6 + keypadRows) * rowHeight + 5 * cellSpacing + verticalGaps
 
-        // 高さが足りない端末では上限まで広げ、入力欄をスクロールできるようにする
-        return min(required.rounded(.up), context.maxDetentValue)
+        // 標準の入力セル5行とテンキーを優先し、余裕があれば背後の商品名を見せる
+        let productNameAllowance: CGFloat = 132
+        let minimum = headerAllowance + (5 + keypadRows) * minimumRowHeight + 4 * cellSpacing + verticalGaps
+        let maximumInitialHeight = max(minimum, context.maxDetentValue - productNameAllowance)
+        return min(required.rounded(.up), maximumInitialHeight, context.maxDetentValue)
     }
 }
 
@@ -164,7 +189,6 @@ private struct PriceKeypadSheet: View {
         case discount = "％値引き"
         case taxRate = "税率"
         case payment = "実質価格（税込）"
-        case contentAmount = "内容量"
 
         var step: PriceCalculationStep? {
             switch self {
@@ -172,7 +196,7 @@ private struct PriceKeypadSheet: View {
             case .reduction: .reduction
             case .discount: .discount
             case .taxRate: .tax
-            case .price, .payment, .contentAmount: nil
+            case .price, .payment: nil
             }
         }
 
@@ -187,7 +211,7 @@ private struct PriceKeypadSheet: View {
             }
         }
 
-        // 税率と値引率はそれぞれの上限、金額と内容量は共通の上限を使う
+        // 税率と値引率はそれぞれの上限、金額には手入力の上限を使う
         var maximumInput: Decimal {
             switch self {
             case .discount: PriceEntryLimits.maximumDiscount
@@ -200,13 +224,12 @@ private struct PriceKeypadSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: PriceInput
     @State private var taxRateInput: String
-    @State private var content: PriceContent
     @State private var selected: Field
     @State private var replace = true
     @State private var dragID = UUID().uuidString
     @State private var dropTarget: Field?
     @State private var showingHelp = false
-    @State private var inputRowsHeight: CGFloat = 0
+    @State private var paymentNotesHeight: CGFloat = 0
     private let title: LocalizedStringKey
     let onConfirm: (PriceInput) -> Void
 
@@ -217,7 +240,6 @@ private struct PriceKeypadSheet: View {
         draft.taxOverride = nil
         _draft = State(initialValue: draft)
         _taxRateInput = State(initialValue: input.mode == .direct ? "" : String(input.rate))
-        _content = State(initialValue: input.content ?? PriceContent())
         _selected = State(initialValue: input.mode == .direct ? .payment : .price)
         self.title = title
         self.onConfirm = onConfirm
@@ -230,11 +252,12 @@ private struct PriceKeypadSheet: View {
     }
 
     private var fields: [Field] {
-        [.price] + calculationRows + [.payment, .contentAmount]
+        [.price] + calculationRows + [.payment]
     }
 
-    // 「個」の内容量は整数で入力する
-    private var acceptsDecimal: Bool { selected == .discount || (selected == .contentAmount && content.unit != .pieces) }
+    // 金額の小数入力は、表示価格と実質価格だけに適用する
+    private var isPriceField: Bool { selected == .price || selected == .payment }
+    private var acceptsDecimal: Bool { isPriceField || selected == .discount }
 
     private var taxRate: Int? {
         guard let rate = yenInput(taxRateInput), rate <= PriceEntryLimits.maximumTaxRate else { return nil }
@@ -243,7 +266,7 @@ private struct PriceKeypadSheet: View {
 
     private var isDirect: Bool { draft.mode == .direct }
     private var canConfirm: Bool {
-        !paymentExceedsLimit && rateError == nil && (content.amount.isEmpty || normalizedContent != nil)
+        !paymentExceedsLimit && rateError == nil
     }
 
     private var rateError: String? {
@@ -263,24 +286,11 @@ private struct PriceKeypadSheet: View {
         (try? calculation.get()).map { PriceEntryLimits.maximumPayment < $0.total } ?? false
     }
 
-    private var confirmedContent: PriceContent {
-        var value = content
-        if value.amount.last == "." { value.amount.removeLast() }
-        return value
-    }
-
-    private var normalizedContent: PriceContent? {
-        let value = confirmedContent
-        // 容量の小数は残し、単位が「個」のときだけ整数に制限する
-        guard PriceEntryLimits.allowsInput(value.amount, minimum: PriceEntryLimits.minimumContent,
-                                          maximum: PriceEntryLimits.maximumInput, decimal: value.unit != .pieces) else { return nil }
-        return value
-    }
-
     private var calculationInput: PriceInput {
         var input = draft
-        // 数値が空でも単位をドラフトに残し、次回の入力へ引き継ぐ
-        input.content = confirmedContent
+        // 小数点まで入力した状態で完了しても、その前の金額で計算・保存する
+        if input.price.last == "." { input.price.removeLast() }
+        if input.directPrice.last == "." { input.directPrice.removeLast() }
         if let taxRate { input.rate = taxRate }
         if let index = input.basicAdjustmentIndex(for: .percentage), input.adjustments[index].input.last == "." {
             input.adjustments[index].input.removeLast()
@@ -298,9 +308,10 @@ private struct PriceKeypadSheet: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
+                let height = rowHeight(in: geometry.size.height)
                 VStack(spacing: PriceKeypadLayout.keypadSpacing) {
-                    scrollableInputRows
-                    priceKeypad(maximumKeyHeight: maximumKeyHeight(in: geometry.size.height))
+                    scrollableInputRows(cellHeight: height)
+                    priceKeypad(rowHeight: height)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 16)
@@ -342,7 +353,7 @@ private struct PriceKeypadSheet: View {
             // ヘルプを閉じたあとも、入力値と選択中の欄を維持する
             HelpTextSheet(text: """
                 **入力手順**
-                表示価格の「税抜」か「税込」を選び、値札の金額を入力します。必要な値引きと消費税率を入力してください。「次へ」で表示順に入力欄を切り替え、「完了」で比較画面に反映します。内容量を入力すると、100g・100mL・1個あたりの支払額を確認できます。トイレットペーパーやティッシュは「個」を選び、1パックに入っている数を入力します。
+                表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で表示順に入力欄を切り替え、「完了」で比較画面に反映します。
 
                 **計算順**
                 値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
@@ -353,20 +364,30 @@ private struct PriceKeypadSheet: View {
         }
     }
 
-    private var scrollableInputRows: some View {
-        // 小さい画面ではセルだけをスクロールし、テンキーは下に固定する
+    private func rowHeight(in availableHeight: CGFloat) -> CGFloat {
+        // 実寸から行間を引き、価格セルとテンキーの全段に高さを均等に配分する
+        let inputRows = CGFloat(fields.count)
+        let available = availableHeight - PriceKeypadLayout.verticalGaps
+            - (inputRows - 1) * PriceKeypadLayout.cellSpacing - paymentNotesHeight
+        return max(PriceKeypadLayout.minimumRowHeight, available / (inputRows + PriceKeypadLayout.keypadRows))
+    }
+
+    private func scrollableInputRows(cellHeight: CGFloat) -> some View {
+        // 大きな文字などで収まらない場合も、入力欄だけをスクロールできる
         ScrollViewReader { scroll in
             ScrollView {
-                VStack(spacing: PriceKeypadLayout.cellSpacing) {
-                    priceCell.id(Field.price)
-                    ForEach(calculationRows, id: \.self) { field in
-                        reorderableRow(field).id(field)
+                VStack(spacing: 0) {
+                    VStack(spacing: PriceKeypadLayout.cellSpacing) {
+                        priceCell(height: cellHeight).id(Field.price)
+                        ForEach(calculationRows, id: \.self) { field in
+                            reorderableRow(field, height: cellHeight).id(field)
+                        }
+                        paymentTotal(height: cellHeight).id(Field.payment)
                     }
-                    paymentTotal.id(Field.payment)
-                    contentInputs.id(Field.contentAmount)
-                    paymentNotes
+                    // 注意文の分を先に確保し、セルやキーの間に空きができないようにする
+                    VStack(spacing: 0) { paymentNotes }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { paymentNotesHeight = $0 }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inputRowsHeight = $0 }
             }
             .onChange(of: selected, initial: true) { _, field in
                 scroll.scrollTo(field)
@@ -374,26 +395,18 @@ private struct PriceKeypadSheet: View {
         }
     }
 
-    private func maximumKeyHeight(in sheetHeight: CGFloat) -> CGFloat {
-        // 5段分のキーが収まる上限を渡し、余裕があればテンキーの通常の高さを使う
-        let room = sheetHeight - PriceKeypadLayout.verticalGaps
-        let fitted = ((room - inputRowsHeight) / PriceKeypadLayout.keypadRows).rounded(.down)
-        let limitWithOneCell = ((room - PriceKeypadLayout.cellHeight) / PriceKeypadLayout.keypadRows).rounded(.down)
-        return min(max(44, fitted), max(32, limitWithOneCell))
-    }
-
-    private func priceKeypad(maximumKeyHeight: CGFloat) -> some View {
-        NumericKeypad(centerAuxiliary: (title: acceptsDecimal ? "." : "00",
-                                       disabled: acceptsDecimal && !replace && value(for: selected).contains(".")),
+    private func priceKeypad(rowHeight: CGFloat) -> some View {
+        NumericKeypad(decimalKeyEnabled: acceptsDecimal && (replace || !value(for: selected).contains(".")),
                       trailingKey: .next(disabled: false),
                       onClear: clearSelectedField,
-                      maximumKeyHeight: maximumKeyHeight,
+                      fixedKeyHeight: rowHeight,
                       keySpacing: PriceKeypadLayout.keypadSpacing,
                       onKey: enter)
     }
 
-    private var priceCell: some View {
-        selectorRow(.price, value: displayValue(.price), hasAmount: yenInput(value(for: .price)) != nil) {
+    private func priceCell(height: CGFloat) -> some View {
+        let amount = enteredPriceDisplay(.price)
+        return selectorRow(.price, value: amount ?? "—", hasAmount: amount != nil, height: height) {
             if !isDirect || selected == .price {
                 Picker("価格の税区分", selection: Binding(get: { draft.tax }, set: setTaxBasis)) {
                     ForEach(TaxBasis.allCases, id: \.self) { basis in
@@ -407,7 +420,7 @@ private struct PriceKeypadSheet: View {
         }
     }
 
-    private var taxCell: some View {
+    private func taxCell(height: CGFloat) -> some View {
         let active = selected == .taxRate
         let rate = displayValue(.taxRate)
         let amount = (try? calculation.get())?.taxAmount
@@ -423,7 +436,7 @@ private struct PriceKeypadSheet: View {
                 inputValue(taxDisplay, active: false, hasAmount: amount != nil)
             }
             .padding(.horizontal, 10)
-            .frame(minHeight: PriceKeypadLayout.cellHeight)
+            .frame(minHeight: height)
             .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
@@ -441,7 +454,7 @@ private struct PriceKeypadSheet: View {
     }
 
     private func selectorRow<Selector: View>(
-        _ field: Field, value: String, hasAmount: Bool, unitAtEnd: Bool = false, @ViewBuilder selector: () -> Selector
+        _ field: Field, value: String, hasAmount: Bool, height: CGFloat, @ViewBuilder selector: () -> Selector
     ) -> some View {
         let active = selected == field
         let number = inputValue(value, active: active, hasAmount: hasAmount)
@@ -449,15 +462,11 @@ private struct PriceKeypadSheet: View {
         let control = selector().layoutPriority(1)
         return priceInputRow {
             Text(field.rawValue).allowsHitTesting(false).accessibilityHidden(true)
-            if !unitAtEnd { control }
-            // 内容量は数値と単位をまとめて右端に揃える
-            HStack(spacing: 4) {
-                number
-                if unitAtEnd { control }
-            }
+            control
+            number
         }
         .padding(.horizontal, 10)
-        .frame(minHeight: PriceKeypadLayout.cellHeight)
+        .frame(minHeight: height)
         // セレクタは独立して操作でき、周囲をタップすると数値入力に切り替わる
         .background {
             Button {
@@ -478,7 +487,7 @@ private struct PriceKeypadSheet: View {
         active ? Color(uiColor: .systemBlue).opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground)
     }
 
-    private func fieldButton(_ field: Field) -> some View {
+    private func fieldButton(_ field: Field, height: CGFloat) -> some View {
         let active = field == selected
         let canEnter = fields.contains(field)
         let value = displayValue(field)
@@ -505,7 +514,7 @@ private struct PriceKeypadSheet: View {
                            hasAmount: discount.map { $0 != "—" } ?? (yenInput(self.value(for: field)) != nil))
             }
             .padding(.horizontal, 10)
-            .frame(minHeight: PriceKeypadLayout.cellHeight)
+            .frame(minHeight: height)
             .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
@@ -533,9 +542,9 @@ private struct PriceKeypadSheet: View {
     }
 
     @ViewBuilder
-    private func reorderableRow(_ field: Field) -> some View {
+    private func reorderableRow(_ field: Field, height: CGFloat) -> some View {
         let row = Group {
-            if field == .taxRate { taxCell } else { fieldButton(field) }
+            if field == .taxRate { taxCell(height: height) } else { fieldButton(field, height: height) }
         }
 
         // 税抜・税込のどちらでも、長押しで値引きと税の計算順を変えられる
@@ -583,10 +592,10 @@ private struct PriceKeypadSheet: View {
             .background(active ? Color.white : Color.clear, in: Capsule())
     }
 
-    private var paymentTotal: some View {
+    private func paymentTotal(height: CGFloat) -> some View {
         let active = selected == .payment
         let total = (try? calculation.get()).map { yen($0.total) }
-        let entered = yenInput(value(for: .payment)).map { yen($0) }
+        let entered = enteredPriceDisplay(.payment)
         // 直接入力を始めるまでは、選択中も計算済みの支払額を表示する
         let amount = (active ? entered ?? total : total) ?? "—"
         // 旧記録の直接入力では、編集している額がポイント払い後の残額であることを示す
@@ -601,7 +610,7 @@ private struct PriceKeypadSheet: View {
                     .font(.title2.bold())
             }
             .padding(.horizontal, 10)
-            .frame(minHeight: PriceKeypadLayout.cellHeight)
+            .frame(minHeight: height)
             .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
@@ -630,46 +639,6 @@ private struct PriceKeypadSheet: View {
         return draft.adjustments.indices.contains { !basic.contains($0) && draft.adjustments[$0].kind.isReduction && !draft.adjustments[$0].input.isEmpty }
     }
 
-    private var contentInputs: some View {
-        let basis = content.unit.basis
-        let validContent = normalizedContent
-        let price = validContent.flatMap { _ in (try? calculation.get())?.price(for: basis) }
-        return VStack(spacing: PriceKeypadLayout.cellSpacing) {
-            contentField
-            // 換算価格は入力前から文字だけで表示する
-            priceInputRow {
-                Text(basis.label)
-                (price.map { yenText($0) } ?? Text(verbatim: "—"))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .font(.body.weight(.semibold))
-            .padding(.horizontal, 10)
-            .frame(minHeight: PriceKeypadLayout.cellHeight)
-            if !content.amount.isEmpty && validContent == nil {
-                Text(content.unit == .pieces ? "個数は1〜999,999の整数で入力してください" : "内容量は1〜999,999で入力してください")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-            }
-        }
-    }
-
-    private var contentField: some View {
-        let amount = value(for: .contentAmount)
-        return selectorRow(.contentAmount, value: amount.isEmpty ? "—" : amount, hasAmount: !amount.isEmpty, unitAtEnd: true) {
-            Picker("内容量の単位", selection: $content.unit) {
-                ForEach(ContentUnit.allCases, id: \.self) { unit in
-                    Text(unit.rawValue).tag(unit)
-                }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .onChange(of: content.unit) { select(.contentAmount) }
-        }
-    }
-
     private var discountDisplay: String {
         guard let index = draft.basicAdjustmentIndex(for: .percentage),
               let result = try? calculation.get(),
@@ -687,8 +656,14 @@ private struct PriceKeypadSheet: View {
         return yenInput(value).map { yen($0) } ?? "—"
     }
 
+    private func enteredPriceDisplay(_ field: Field) -> String? {
+        let amount = value(for: field)
+        // 編集中は末尾の小数点や0も表示し、入力した桁が分かるようにする
+        if selected == field && !replace && amount.contains(".") { return amount + "円" }
+        return priceInput(amount).map { yen($0) }
+    }
+
     private func value(for field: Field) -> String {
-        if field == .contentAmount { return content.amount }
         if field == .payment { return isDirect ? draft.directPrice : "" }
         guard !isDirect else { return "" }
         switch field {
@@ -701,11 +676,6 @@ private struct PriceKeypadSheet: View {
     }
 
     private func update(_ amount: String) {
-        // 内容量を編集しても、支払額の直接入力モードは維持する
-        if selected == .contentAmount {
-            content.amount = amount
-            return
-        }
         if selected == .payment {
             // 選択しただけでは消さず、支払額の入力を始めた時点で切り替える
             if !isDirect {
@@ -776,7 +746,7 @@ private struct PriceKeypadSheet: View {
     private func next() {
         let order = fields
         guard let index = order.firstIndex(of: selected) else { return }
-        // 内容量まで進んだら先頭に戻る
+        // 支払額まで進んだら表示価格に戻る
         select(order[(index + 1) % order.count])
     }
 
@@ -813,8 +783,11 @@ private struct PriceKeypadSheet: View {
         } else {
             combined = base.isEmpty && digits == "00" ? "0" : base + digits
         }
-        // 上限を超えるキー入力は反映せず、編集中の数値を保つ
-        guard PriceEntryLimits.allowsInput(combined, maximum: selected.maximumInput, decimal: acceptsDecimal) else { return }
+        // 金額は小数第2位と入力上限を確認し、収まる場合だけ反映する
+        let allowed = isPriceField
+            ? PriceEntryLimits.allowsPriceInput(combined)
+            : PriceEntryLimits.allowsInput(combined, maximum: selected.maximumInput, decimal: acceptsDecimal)
+        guard allowed else { return }
         replace = false
         update(combined)
     }

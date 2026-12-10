@@ -41,6 +41,7 @@ struct CatalogPicker<Editor: View>: View {
 
     let title: String
     let choices: [CatalogChoice]
+    private let fixedChoice: CatalogChoice?
     var selected: UUID?
     private let compact: Bool
     let onSearchFocus: () -> Void
@@ -57,12 +58,14 @@ struct CatalogPicker<Editor: View>: View {
     @State private var addedID: UUID?
     private let addIconName = "plus.circle.fill"
 
-    init(title: String, choices: [CatalogChoice], selected: UUID? = nil, compact: Bool = false,
+    init(title: String, choices: [CatalogChoice], fixedChoice: CatalogChoice? = nil,
+         selected: UUID? = nil, compact: Bool = false,
          onSearchFocus: @escaping () -> Void = {}, onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping (String) -> UUID?,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
         self.choices = choices
+        self.fixedChoice = fixedChoice
         self.selected = selected
         self.compact = compact
         self.onSearchFocus = onSearchFocus
@@ -71,7 +74,10 @@ struct CatalogPicker<Editor: View>: View {
         self.editor = editor
     }
 
-    private var available: [CatalogChoice] { choices.filter { !$0.archived || $0.id == selected } }
+    private var available: [CatalogChoice] {
+        // 固定候補は選択リストの先頭に置き、編集一覧は登録済みの候補だけにする
+        (fixedChoice.map { [$0] } ?? []) + choices.filter { !$0.archived || $0.id == selected }
+    }
     private var keyword: String { searchKey(search) }
     private var canAdd: Bool { !keyword.isEmpty && !available.contains { searchKey($0.name) == keyword } }
     // タグのタップ領域を保ち、編集用の店舗パネルではタグの行間を詰める
@@ -86,7 +92,9 @@ struct CatalogPicker<Editor: View>: View {
         }
         Section {
             VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+                // 見出しを行の丸角から内側に置き、両端の文字が欠けないようにする
                 heading
+                    .padding(.horizontal, 16)
                 VStack(alignment: .leading, spacing: compact ? 4 : 10) {
                     searchBar
                     candidates(visible, in: available)
@@ -94,7 +102,8 @@ struct CatalogPicker<Editor: View>: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, compact ? 6 : 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 14))
+                // フォームのカードと同じ背景色を使い、ダークモードでもパネルを見分けられるようにする
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
             }
             .id(title)
             .listRowInsets(EdgeInsets())

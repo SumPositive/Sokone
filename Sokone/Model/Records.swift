@@ -10,6 +10,7 @@ import SwiftData
 final class Product {
     @Attribute(.unique) var id: UUID
     var name: String
+    // 旧商品やバックアップとの互換性のため、容量の保存欄を残す
     var capacity: String
     var unit: String
     var listPrice: Int?
@@ -17,7 +18,7 @@ final class Product {
     var target: Int?
     // 次回の価格入力に使う商品ごとの税率
     var priceTaxRate: Int?
-    // 価格入力で確定した内容量の数値と単位
+    // 旧版で保存した内容量の入力設定
     var priceContentData: Data?
     // 次回の記録で選択済みにする店舗
     var lastSelectedStoreID: UUID?
@@ -40,8 +41,6 @@ final class Product {
         self.target = target
     }
 
-    var packageLabel: String { capacity.isEmpty ? "" : capacity + unit }
-
     var tags: [String] {
         get { (tagNames ?? "").split(separator: "\n").map(String.init) }
         set {
@@ -51,25 +50,14 @@ final class Product {
         }
     }
 
-    var savedPriceContent: PriceContent? {
-        priceContentData.flatMap { try? JSONDecoder().decode(PriceContent.self, from: $0) }
-    }
-
     func preferredStore(in stores: [Store], history: [PriceRecord]) -> Store? {
         // 最後に選んだ店舗を優先し、使えなければ選択できる店舗の最新記録を使う
+        if lastSelectedStoreID == Store.unknownID { return nil }
         let activeStores = Dictionary(uniqueKeysWithValues: stores.lazy.filter { !$0.archived }.map { ($0.id, $0) })
         if let lastSelectedStoreID, let store = activeStores[lastSelectedStoreID] { return store }
-        let latest = history.lazy.filter { activeStores[$0.storeID] != nil }
+        let latest = history.lazy.filter { $0.storeID == Store.unknownID || activeStores[$0.storeID] != nil }
             .max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
         return latest.flatMap { activeStores[$0.storeID] }
-    }
-
-    var priceContent: PriceContent? {
-        // 初回は商品情報の容量を使い、以降は価格入力で確定した内容量を優先する
-        if let savedPriceContent { return savedPriceContent }
-        guard let unit = ContentUnit(rawValue: unit) else { return nil }
-        let content = PriceContent(amount: capacity, unit: unit)
-        return content.basisCount == nil ? nil : content
     }
 }
 
@@ -88,6 +76,10 @@ final class ProductTag {
 
 @Model
 final class Store {
+    // 「不明」は店舗マスターに作らず、記録に固定のIDを保存する
+    static let unknownID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    static var unknownName: String { String(localized: "不明") }
+
     @Attribute(.unique) var id: UUID
     var name: String
     var address: String
@@ -110,6 +102,8 @@ final class Store {
 
 @Model
 final class PriceRecord {
+    static let memoLimit = 100
+
     @Attribute(.unique) var id: UUID
     var productID: UUID
     var storeID: UUID
@@ -123,6 +117,8 @@ final class PriceRecord {
     var isDirect: Bool
     // 旧記録は購入したか分からないため、購入回数に加えない
     var wasPurchased: Bool?
+    // 既存の価格記録にはメモがないため、任意項目として保存する
+    var memo: String?
     var calculationVersion = 1
     var createdAt: Date
 
@@ -145,7 +141,7 @@ final class PriceRecord {
     /// バックアップから復元する。計算し直さず、保存時の内容をそのまま戻す
     init(id: UUID, productID: UUID, storeID: UUID, day: Int, listPrice: Int?, inputData: Data, resultData: Data,
          quantity: Int, total: Int, effectiveTotal: Int, isDirect: Bool, wasPurchased: Bool?,
-         calculationVersion: Int, createdAt: Date) {
+         memo: String? = nil, calculationVersion: Int, createdAt: Date) {
         self.id = id
         self.productID = productID
         self.storeID = storeID
@@ -158,8 +154,16 @@ final class PriceRecord {
         self.effectiveTotal = effectiveTotal
         self.isDirect = isDirect
         self.wasPurchased = wasPurchased
+        self.memo = Self.normalizedMemo(memo)
         self.calculationVersion = calculationVersion
         self.createdAt = createdAt
+    }
+
+    static func normalizedMemo(_ text: String?) -> String? {
+        // 文字数は絵文字も1文字として数え、前後の空白や改行だけを除く
+        guard let text else { return nil }
+        let value = clean(String(text.prefix(memoLimit)))
+        return value.isEmpty ? nil : value
     }
 
     var input: PriceInput? { try? JSONDecoder().decode(PriceInput.self, from: inputData) }
@@ -168,11 +172,8 @@ final class PriceRecord {
     var taxInclusiveTotal: Decimal { result?.total ?? Decimal(total) }
     var taxInclusiveUnitPrice: Decimal { taxInclusiveTotal / Decimal(quantity) }
 
-    func price(for basis: PriceBasis) -> Decimal? {
-        // 内容量がない過去の記録も、1点あたりの比較に使う
-        if basis == .item { return taxInclusiveUnitPrice }
-        return result?.price(for: basis)
-    }
+    // 旧記録に数量がある場合も、商品1点分の税込価格で比較する
+    var comparablePrice: Decimal? { 0 < quantity ? taxInclusiveUnitPrice : nil }
 
     static func removeExpired(in container: ModelContainer) throws {
         guard let cutoff = RecordDay.twoYearsBefore(RecordDay.key(.now)) else { return }
@@ -250,29 +251,36 @@ struct PriceTrendReference {
     let recent: [PriceRecord]
     let bottom: Decimal?
     let buyTimeCeiling: Decimal?
+    static let maximumDays = 10
+    private static let purchaseLookbackDays = 90
+    private static let maximumPurchases = 5
 
-    init(_ records: [PriceRecord], basis: PriceBasis) {
+    init(_ records: [PriceRecord], through day: Int) {
         var recent: [PriceRecord] = []
+        var dayCount = 0
         var bottom: Decimal?
         var purchases: [Decimal] = []
-        for record in records.sorted(by: { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }) {
-            guard 0 < record.quantity, let price = record.price(for: basis) else { continue }
-            // 底値は直近10件、上限はグラフの表示範囲外も含めた直近2件の購入価格で求める
-            if recent.count < 10 {
+        let purchaseStart = RecordDay.offset(day, by: 1 - Self.purchaseLookbackDays)
+        for record in records.sorted(by: { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }) where record.day <= day {
+            guard let price = record.comparablePrice else { continue }
+            // 記録のある直近10日分を対象にし、同じ日の記録はすべて含める
+            let sameDay = recent.last?.day == record.day
+            let includesDay = sameDay || dayCount < Self.maximumDays
+            if includesDay {
                 recent.append(record)
                 bottom = min(bottom ?? price, price)
+                if !sameDay { dayCount += 1 }
             }
-            if purchases.count < 2, record.wasPurchased == true { purchases.append(price) }
-            if recent.count == 10 && purchases.count == 2 { break }
+            // グラフの範囲とは別に、比較日を含む90日間の購入を新しい順に最大5件拾う
+            if purchaseStart <= record.day, purchases.count < Self.maximumPurchases, record.wasPurchased == true {
+                purchases.append(price)
+            }
+            if !includesDay && (purchases.count == Self.maximumPurchases || record.day < purchaseStart) { break }
         }
         self.recent = recent
         self.bottom = bottom
-        buyTimeCeiling = purchases.count == 2 ? purchases.reduce(0, +) / 2 : nil
-    }
-
-    static func preferredBasis(in records: [PriceRecord]) -> PriceBasis {
-        let recorded = Set(records.compactMap { $0.result?.contentBasis })
-        return PriceBasis.allCases.last { $0 != .item && recorded.contains($0) } ?? .item
+        // 2件なら平均、3件以上なら中央値。端数は丸めず判定に使う
+        buyTimeCeiling = 2 <= purchases.count ? middlePrice(of: purchases.sorted()) : nil
     }
 
     func verdict(for price: Decimal) -> Verdict? {
@@ -283,32 +291,33 @@ struct PriceTrendReference {
     }
 }
 
+// 偶数件の中央値は中央2件の平均にする
+private func middlePrice(of sortedPrices: [Decimal]) -> Decimal {
+    let middle = sortedPrices.count / 2
+    return sortedPrices.count.isMultiple(of: 2)
+        ? (sortedPrices[middle - 1] + sortedPrices[middle]) / 2
+        : sortedPrices[middle]
+}
+
 struct PriceStats {
     let minimum: Decimal?
     let median: Decimal?
 
-    init(_ records: [PriceRecord], basis: PriceBasis = .item) {
-        let prices = records.compactMap { $0.price(for: basis) }.sorted()
+    init(_ records: [PriceRecord]) {
+        let prices = records.compactMap(\.comparablePrice).sorted()
         minimum = prices.first
-        let middle = prices.count / 2
-        if prices.count < 3 {
-            median = nil
-        } else if prices.count.isMultiple(of: 2) {
-            median = (prices[middle - 1] + prices[middle]) / 2
-        } else {
-            median = prices[middle]
-        }
+        median = 3 <= prices.count ? middlePrice(of: prices) : nil
     }
 
-    static func before(_ day: Int, in records: [PriceRecord], basis: PriceBasis = .item) -> Self {
+    static func before(_ day: Int, in records: [PriceRecord]) -> Self {
         let start = RecordDay.offset(day, by: -90)
-        return Self(records.filter { start <= $0.day && $0.day < day }, basis: basis)
+        return Self(records.filter { start <= $0.day && $0.day < day })
     }
 
     // 店頭での判断には、その日すでに保存した価格も含める
     // 90日前の同じ日付（12月9日なら9月10日）から当日までを対象にする
-    static func through(_ day: Int, in records: [PriceRecord], basis: PriceBasis = .item) -> Self {
+    static func through(_ day: Int, in records: [PriceRecord]) -> Self {
         let start = RecordDay.offset(day, by: -90)
-        return Self(records.filter { start <= $0.day && $0.day <= day }, basis: basis)
+        return Self(records.filter { start <= $0.day && $0.day <= day })
     }
 }
