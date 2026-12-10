@@ -1,0 +1,33 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Nenrin と DialSplit に揃えた小豆色の背景 -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#bd5f57"/>
+      <stop offset="0.5" stop-color="#9c4842"/>
+      <stop offset="1" stop-color="#6f2e2c"/>
+    </linearGradient>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="210" y1="240" x2="832" y2="796">
+      <stop offset="0" stop-color="#fcf1c8"/>
+      <stop offset="0.57" stop-color="#f4d892"/>
+      <stop offset="1" stop-color="#dfab4e"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- 左と下に軸を添え、ひと目で価格グラフと分かるようにする -->
+  <path d="M193 256 V784 H830" fill="none" stroke="#e8cb80"
+        stroke-opacity="0.70" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 記録点を曲線でつなぎ、最も低い点を大きくする -->
+  <path d="M283 456 C325 398 362 348 400 348 C443 348 481 542 522 542
+           C562 542 588 463 623 463 C665 463 706 600 756 670"
+        fill="none" stroke="url(#gold)" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#f8e2a3">
+    <circle cx="283" cy="456" r="31"/>
+    <circle cx="400" cy="348" r="31"/>
+    <circle cx="522" cy="542" r="31"/>
+    <circle cx="623" cy="463" r="31"/>
+    <circle cx="756" cy="670" r="49"/>
+  </g>
+</svg>
