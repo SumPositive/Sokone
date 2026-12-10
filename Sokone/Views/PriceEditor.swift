@@ -405,7 +405,8 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private func suggestStoreByLocation() async {
         guard recordsPurchase, record == nil, !checkedStoreLocation else { return }
-        guard !selectedStoreManually else {
+        // 撮影では測位せず、サンプル履歴にある前回店舗を使う
+        guard !SokoneApp.isTakingScreenshots, !selectedStoreManually else {
             checkedStoreLocation = true
             return
         }

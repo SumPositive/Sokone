@@ -8,12 +8,21 @@ struct SokoneApp: App {
     @AppStorage("lastPriceRecordCleanup") private var lastPriceRecordCleanup = 0.0
     private let logger = Logger(subsystem: "com.azukid.sokone", category: "PriceRecords")
     private let cleanupInterval: TimeInterval = 7 * 24 * 60 * 60
+    // 撮影時だけサンプルデータを使い、OSの許可ダイアログを出さない
+    static var isTakingScreenshots: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-SOKONE_SCREENSHOTS")
+        #else
+        false
+        #endif
+    }
+
     // アカウントや同期を使わず端末に保存する
     private let storage: Result<ModelContainer, Error> = Result {
         // タグ名を商品への割り当てと別に保存する
         let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-SOKONE_SCREENSHOTS") {
+        if isTakingScreenshots {
             return try screenshotContainer(for: schema)
         }
         #endif

@@ -37,7 +37,23 @@ For _fastlane_ installation instructions, see [Installing _fastlane_](https://do
 [bundle exec] fastlane ios screenshots
 ```
 
-主画面と2商品の価格の推移を日本語で撮影する
+主画面・価格の推移・買いどき表示付きの新しい記録を日本語で撮影する
+
+### ios compose_screenshots
+
+```sh
+[bundle exec] fastlane ios compose_screenshots
+```
+
+撮影済みの3画面から日本語のApp Store用画像を作る
+
+### ios upload_screenshots
+
+```sh
+[bundle exec] fastlane ios upload_screenshots
+```
+
+合成した日本語のスクリーンショットを反映する（審査提出なし）
 
 ----
 

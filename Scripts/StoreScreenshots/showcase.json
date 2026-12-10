@@ -1,0 +1,30 @@
+{
+  "scenes": [
+    {
+      "source": "01Catalog", "file": "01Catalog", "slug": "products", "tone": "#365f9d",
+      "ja": {"tab": "主画面", "title": "いつもの価格を<wbr>ひと目で", "text": "よく買う商品をタグで絞って、<wbr>直近の買い値を確認"},
+      "en": {"tab": "Product list", "title": "Your usual prices at a glance", "text": "Filter the products you buy often by tag and check their latest recorded prices."}
+    },
+    {
+      "source": "02CoffeePriceHistory", "file": "02PriceHistory", "slug": "history", "tone": "#1f6e8c",
+      "ja": {"tab": "価格の推移", "title": "値動きが<wbr>見える", "text": "いつ、いくらだったか。<wbr>底値と買いどきをグラフで確認"},
+      "en": {"tab": "Price history", "title": "See how prices change", "text": "See what it cost and when. Check your lowest price and the good-price range on the chart."}
+    },
+    {
+      "source": "03NewRecordBuyTime", "file": "03BuyTime", "slug": "buy-time", "tone": "#246e55",
+      "ja": {"tab": "新しい記録", "title": "今日は<wbr>買いどき？", "text": "店頭の税込価格を入力。<wbr>青い横線で自分の買い物履歴と比較"},
+      "en": {"tab": "New record", "title": "Is today a good time to buy?", "text": "Enter the tax-inclusive price. The blue line shows how it compares with your past prices."}
+    }
+  ],
+  "devices": [
+    {"name": "iPhone 17 Pro Max", "width": 1320, "height": 2868, "textHeight": 630, "screenWidth": 1050, "panelWidth": 1110,
+     "history": [[0.047, 0.301, 0.953, 0.624], [0.047, 0.682, 0.953, 0.966]],
+     "buyTime": [[0.062, 0.255, 0.938, 0.536], [0.048, 0.664, 0.952, 0.849]]},
+    {"name": "iPad Pro 13-inch (M5)", "width": 2064, "height": 2752, "textHeight": 620, "screenWidth": 1700, "panelWidth": 1730,
+     "history": [[0.023, 0.176, 0.977, 0.414], [0.023, 0.440, 0.977, 0.754]],
+     "buyTime": [[0.033, 0.147, 0.967, 0.377], [0.022, 0.439, 0.978, 0.546]]},
+    {"name": "iPhone Duo", "width": 1398, "height": 2034, "textHeight": 495, "screenWidth": 1100, "panelWidth": 1160,
+     "history": [[0.047, 0.379, 0.822, 0.839]],
+     "buyTime": [[0.045, 0.294, 0.819, 0.726]]}
+  ]
+}

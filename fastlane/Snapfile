@@ -1,5 +1,5 @@
-# iPhone と iPad で同じ3画面を日本語で撮影する
-devices(["iPhone 17 Pro Max", "iPad Pro 13-inch (M5)"])
+# iPhone・iPad・iPhone Duoで同じ3画面を日本語で撮影する
+devices(["iPhone 17 Pro Max", "iPad Pro 13-inch (M5)", "iPhone Duo"])
 languages(["ja"])
 project("Sokone.xcodeproj")
 scheme("Sokone")

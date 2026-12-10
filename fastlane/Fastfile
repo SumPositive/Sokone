@@ -1,18 +1,44 @@
 default_platform(:ios)
 
-# App Store Connect の鍵は環境変数から読み込む
+# アップロード系のレーンだけで App Store Connect の認証設定を検証する
 def load_asc_api_key
+  required = %w[ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_PATH]
+  missing = required.select { |name| ENV[name].to_s.strip.empty? }
+  unless missing.empty?
+    UI.user_error!("fastlane/.env または環境変数に #{missing.join('、')} を設定してください")
+  end
+
+  # 相対パスは Fastfile のある fastlane ディレクトリを基準にする
+  key_path = File.expand_path(ENV.fetch("ASC_KEY_PATH").strip, __dir__)
+  unless File.file?(key_path) && File.readable?(key_path)
+    UI.user_error!("ASC_KEY_PATH の .p8 ファイルを読み込めません。fastlane/.env の設定を確認してください")
+  end
+
   app_store_connect_api_key(
-    key_id: ENV.fetch("ASC_KEY_ID"),
-    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
-    key_filepath: ENV.fetch("ASC_KEY_PATH")
+    key_id: ENV.fetch("ASC_KEY_ID").strip,
+    issuer_id: ENV.fetch("ASC_ISSUER_ID").strip,
+    key_filepath: key_path
   )
+end
+
+def preserve_review_attachments
+  require "deliver"
+
+  # fastlane #20538 の回避策。添付ファイルを指定しない場合は審査情報を取得・削除しない
+  Deliver::UploadMetadata.prepend(Module.new do
+    def review_attachment_file(version)
+      return unless options[:app_review_attachment_file]
+
+      super(version)
+    end
+  end)
 end
 
 platform :ios do
   desc "日本語のテキストメタデータを送信前にプレビューする"
   lane :preview_metadata do
     load_asc_api_key
+    preserve_review_attachments
     deliver(
       skip_binary_upload: true,
       skip_screenshots: true,
@@ -25,6 +51,7 @@ platform :ios do
   desc "日本語のテキストメタデータを反映する（審査提出なし）"
   lane :upload_metadata do
     load_asc_api_key
+    preserve_review_attachments
     deliver(
       skip_binary_upload: true,
       skip_screenshots: true,
@@ -34,8 +61,35 @@ platform :ios do
     )
   end
 
-  desc "主画面と2商品の価格の推移を日本語で撮影する"
+  desc "主画面・価格の推移・買いどき表示付きの新しい記録を日本語で撮影する"
   lane :screenshots do
-    capture_screenshots
+    # 既定のレポートに機種名がなくても撮影したPNGを一覧に載せる
+    capture_screenshots(html_template: File.expand_path("screenshots.html.erb", __dir__))
+    compose_screenshots
+  end
+
+  desc "撮影済みの3画面から日本語のApp Store用画像を作る"
+  lane :compose_screenshots do
+    # 撮影済みのPNGを使い、背景と見出しだけを合成する
+    sh("cd .. && xcrun swift Scripts/StoreScreenshots/compose.swift")
+  end
+
+  desc "合成した日本語のスクリーンショットを反映する（審査提出なし）"
+  lane :upload_screenshots do
+    # 3機種分の合成画像が揃った場合だけ、スクリーンショットを差し替える
+    directory = File.expand_path("screenshots_store", __dir__)
+    count = Dir[File.join(directory, "ja", "*.png")].size
+    UI.user_error!("合成画像が#{count}枚です。3機種×3画面の9枚を用意してください") unless count == 9
+    load_asc_api_key
+    deliver(
+      skip_binary_upload: true,
+      skip_metadata: true,
+      skip_screenshots: false,
+      screenshots_path: directory,
+      overwrite_screenshots: true,
+      submit_for_review: false,
+      force: true,
+      run_precheck_before_submit: false
+    )
   end
 end

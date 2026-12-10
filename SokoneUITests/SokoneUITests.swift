@@ -23,12 +23,19 @@ final class SokoneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["☕️コーヒー粉"].exists)
         snapshot("02CoffeePriceHistory")
 
-        // 同じ一覧へ戻り、2つ目の商品を実際の操作で開く
-        history.buttons.firstMatch.tap()
-        XCTAssertTrue(eggs.waitForExistence(timeout: 10))
-        eggs.tap()
-        XCTAssertTrue(history.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["🥚たまご"].exists)
-        snapshot("03EggPriceHistory")
+        // 過去の底値578円と買いどき上限618円の間にある税込価格を入力する
+        app.buttons["今日の価格を比較して記録する"].tap()
+        let total = app.buttons["実質価格（税込）"]
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        total.tap()
+        for digit in ["6", "0", "8"] { app.buttons[digit].tap() }
+        app.buttons["完了"].tap()
+
+        XCTAssertTrue(app.navigationBars["新しい記録"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["買いどき"].waitForExistence(timeout: 10))
+        let comparisonLine = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ AND value == %@", "今日の価格", "608円")).firstMatch
+        XCTAssertTrue(comparisonLine.exists)
+        snapshot("03NewRecordBuyTime")
     }
 }

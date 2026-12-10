@@ -1,0 +1,43 @@
+<%
+  # 機種名の固定表を使わず、撮影したPNGのファイル名から機種と画面を取り出す
+  shots = Dir.glob(File.join(screens_path, "*", "*.png")).sort.group_by do |path|
+    [File.basename(File.dirname(path)), File.basename(path).sub(/-\d{2}.*\.png\z/, "")]
+  end
+  titles = { "01Catalog" => "主画面", "02CoffeePriceHistory" => "価格の推移",
+             "03NewRecordBuyTime" => "新しい記録（買いどき）" }
+%>
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>底値メモ スクリーンショット</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 68rem; }
+    .screens { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 1rem; }
+    figure { margin: 0; }
+    img { display: block; width: 100%; height: auto; margin-top: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>底値メモ スクリーンショット</h1>
+<% shots.each do |(language, device), paths| %>
+    <section>
+      <h2><%= ERB::Util.html_escape(device) %>（<%= ERB::Util.html_escape(language) %>）</h2>
+      <div class="screens">
+<% paths.each do |path|
+     file = File.basename(path)
+     title = titles.fetch(file.delete_prefix("#{device}-").delete_suffix(".png"), file)
+     url = ERB::Util.html_escape(File.join(language, file))
+%>
+          <figure>
+            <figcaption><%= ERB::Util.html_escape(title) %></figcaption>
+            <a href="<%= url %>"><img src="<%= url %>" alt="<%= ERB::Util.html_escape(title) %>" loading="lazy"></a>
+          </figure>
+<% end %>
+      </div>
+    </section>
+<% end %>
+</body>
+</html>
