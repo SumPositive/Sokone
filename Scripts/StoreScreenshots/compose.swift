@@ -119,6 +119,7 @@ func page(for scene: Scene, on device: Device) -> String {
       background: linear-gradient(#59cf8a15, #59cf8a35); border-top: 3px solid #5dbcff; }
     .text { padding: \(Int(105 * textScale))px \(Int(96 * scale))px 24px; min-height: \(device.textHeight)px; }
     .tab { display: inline-block; background: var(--tone); color: white; border-radius: 999px;
+      box-shadow: inset 0 0 0 2px #f4d892a6;
       padding: .23em .85em; font-size: \(Int(47 * textScale))px; font-weight: 700; }
     h1 { margin-top: .22em; font-size: \(Int(92 * textScale))px; line-height: 1.25; font-weight: 850; }
     p { margin-top: .48em; font-size: \(Int(47 * textScale))px; line-height: 1.48; font-weight: 550; }

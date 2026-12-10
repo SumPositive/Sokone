@@ -7,8 +7,8 @@
     },
     {
       "source": "02CoffeePriceHistory", "file": "02PriceHistory", "slug": "history", "tone": "#1f6e8c",
-      "ja": {"tab": "価格の推移", "title": "値動きが<wbr>見える", "text": "いつ、いくらだったか。<wbr>底値と買いどきをグラフで確認"},
-      "en": {"tab": "Price history", "title": "See how prices change", "text": "See what it cost and when. Check your lowest price and the good-price range on the chart."}
+      "ja": {"tab": "価格の推移", "title": "値動きが<wbr>見える", "text": "買わなかった日の価格も。<wbr>値動きと買いどきをグラフで確認"},
+      "en": {"tab": "Price history", "title": "See how prices change", "text": "See the prices you checked and paid, and spot the good-price range on the chart."}
     },
     {
       "source": "03NewRecordBuyTime", "file": "03BuyTime", "slug": "buy-time", "tone": "#246e55",
@@ -21,7 +21,7 @@
      "history": [[0.047, 0.301, 0.953, 0.624], [0.047, 0.682, 0.953, 0.966]],
      "buyTime": [[0.062, 0.255, 0.938, 0.536], [0.048, 0.664, 0.952, 0.849]]},
     {"name": "iPad Pro 13-inch (M5)", "width": 2064, "height": 2752, "textHeight": 620, "screenWidth": 1700, "panelWidth": 1730,
-     "history": [[0.023, 0.176, 0.977, 0.414], [0.023, 0.440, 0.977, 0.754]],
+     "history": [[0.023, 0.185, 0.977, 0.414], [0.023, 0.450, 0.977, 0.754]],
      "buyTime": [[0.033, 0.147, 0.967, 0.377], [0.022, 0.439, 0.978, 0.546]]},
     {"name": "iPhone Duo", "width": 1398, "height": 2034, "textHeight": 495, "screenWidth": 1100, "panelWidth": 1160,
      "history": [[0.047, 0.379, 0.822, 0.839]],

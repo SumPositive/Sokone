@@ -44,9 +44,8 @@ fastlane/metadata
 
 fastlane/screenshots に次の画面を用意したい
 　1.主画面
-　2.価格の推移画面
+　2.価格の推移画面（記録10件以上でグラフプロット10点以上で見せたい）
 　3.新しい記録画面（今日の価格を入れてグラフ表示した状態　買いどき）
-
 スキル app-showcase の通り Sokone の特徴を活かしたデザインで取扱説明の前段と App Store スクショを作成したい
 ----------------------------------------------------------
 ！先に画面キャプチャを作ってから以下を作成指示する
@@ -62,7 +61,7 @@ Nenrin,DialSplit,Vitalin のように azukid.com, readme.md に記載したい
 fastlane メタデータを更新してブラッシュアップして 
 1.0.0 準備中、README.mdの開発ガイド、公開アプリパネル、取扱説明を更新して
 -----
-cd /Users/sumpositive/GitWork/Sokone
+cd /Volumes/usb256/GitWork/Sokone
 fastlane upload_metadata
 ---
 fastlane screenshots
