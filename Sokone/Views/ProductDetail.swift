@@ -428,14 +428,7 @@ struct PurchasePriceHistory: View {
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
         List {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(product.name).font(.headline).oneLineName()
-                    // メモは行数を制限せず、全文を折り返して表示する
-                    if let memo = product.memo, !memo.isEmpty {
-                        Text(memo).font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                ProductSummary(name: product.name, memo: product.memo)
                 // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
                 Button(action: onAddRecord) {
                     Label {
@@ -485,7 +478,8 @@ struct PurchasePriceHistory: View {
                     }
                 }
             } header: {
-                panelHeading("商品1点分の税込価格")
+                // 価格の推移パネルに税込価格であることを示す
+                panelHeading("税込価格")
             }
             Section {
                 if records.isEmpty {
@@ -551,46 +545,13 @@ struct PurchasePriceHistory: View {
         }
     }
 
-    // 商品一覧の並び替えボタンと同じ見た目にする
     private var sortButtons: some View {
-        HStack(spacing: 4) {
-            ForEach(SortOption.allCases, id: \.self) { option in
-                let selected = option == sortOption
-                Button {
-                    // 同じ項目を押すと順序を反転し、項目を変えたときは降順から始める
-                    ascending = selected ? !ascending : false
-                    sortOption = option
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(option.title)
-                            .lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
-                        if selected {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .font(.caption.weight(.bold))
-                                .scaleEffect(x: 1, y: ascending ? -1 : 1)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(selected ? Color.accentColor.opacity(0.14) : Color(uiColor: .systemBackground),
-                                in: RoundedRectangle(cornerRadius: 8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.35))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityValue(selected ? (ascending ? Text("昇順") : Text("降順")) : Text(""))
-            }
+        SortControls(options: SortOption.allCases, selection: sortOption, ascending: ascending,
+                     title: { $0.title }) { option in
+            // 同じ項目を押すと順序を反転し、項目を変えたときは降順から始める
+            ascending = sortOption == option ? !ascending : false
+            sortOption = option
         }
-        .padding(2)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.28)) }
     }
 
     private var sortedRows: [RecordRow] {
@@ -737,7 +698,7 @@ private struct SpeechBubble: Shape {
     }
 }
 
-private struct PriceHistoryChart: View {
+struct PriceHistoryChart: View {
     private enum Period: String, CaseIterable {
         case month = "30日"
         case quarter = "90日"
@@ -776,12 +737,18 @@ private struct PriceHistoryChart: View {
     let stores: [Store]
     var showsRecentDays = false
     var buyTimeCeiling: Decimal? = nil
+    var comparisonPrice: Decimal? = nil
     var onDaySelected: (Int?) -> Void = { _ in }
     /// 選んだ点の吹き出しを親の ChartBubbleLayer へ渡す
     var onBubble: (ChartBubble?) -> Void = { _ in }
     @State private var period = Period.quarter
     @State private var storeID: UUID?
     @State private var selectedX: Double?
+    @ScaledMetric(relativeTo: .caption2) private var priceLabelSize: CGFloat = 10
+    private let recentChartHeight: CGFloat = 196
+
+    // 比較用の過去価格はライトで黒、ダークでは背景に合わせて明るくする
+    private var historyColor: Color { comparisonPrice == nil ? .accentColor : .primary }
 
     private var filtered: [PriceRecord] {
         // 直近のグラフでは、集計と同じ記録を使う
@@ -843,6 +810,24 @@ private struct PriceHistoryChart: View {
                 let domain = showsRecentDays ? 0...Double(slotCount)
                     : position(calendarDomain.lowerBound)...position(calendarDomain.upperBound)
                 let chart = Chart {
+                    if let comparisonPrice {
+                        // 過去の価格の範囲外でも縦軸に含め、入力した価格の横線を表示する
+                        RuleMark(y: .value("今日の価格", NSDecimalNumber(decimal: comparisonPrice).doubleValue))
+                            .foregroundStyle(Color.blue)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5))
+                            .accessibilityLabel(Text("今日の価格"))
+                            .accessibilityValue(yen(comparisonPrice))
+                            .annotation(position: .overlay, alignment: .leading) {
+                                // 横線がうっすら透ける背景に小さな文字を重ねる
+                                Text("今日の価格")
+                                    .font(.system(size: priceLabelSize, weight: .regular))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.72), in: Capsule())
+                                    .accessibilityHidden(true)
+                            }
+                    }
                     if let selected {
                         // 選んだ日の縦線を価格の点より後ろに描く
                         RuleMark(x: .value("選択日", position(selected.id)))
@@ -855,7 +840,7 @@ private struct PriceHistoryChart: View {
                             ForEach(points) { point in
                                 LineMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
                                     .interpolationMethod(.monotone)
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(historyColor)
                             }
                         }
                         ForEach(recordPoints) { point in
@@ -903,7 +888,8 @@ private struct PriceHistoryChart: View {
                 // 端の点も指でタップしやすいよう、描画領域の内側に余白を取る
                 .chartXScale(domain: domain, range: .plotDimension(padding: showsRecentDays ? 0 : 20))
                 .chartYAxis {
-                    AxisMarks {
+                    // 価格の推移と記録画面は、同じ間隔の決め方で目盛を表示する
+                    AxisMarks(values: .automatic(desiredCount: showsRecentDays ? 4 : nil)) {
                         AxisGridLine()
                         AxisTick()
                         AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2)))
@@ -911,9 +897,7 @@ private struct PriceHistoryChart: View {
                 }
                 // 縦軸は0から始めず、記録された価格の範囲に合わせる
                 .chartYScale(domain: .automatic(includesZero: false), range: .plotDimension(padding: 16))
-                // 直近のグラフは円の見出しを省き、縦の余白を詰める
                 interactiveChart(chart, selected: selected, position: position, records: filtered)
-                    .frame(height: showsRecentDays ? 196 : 214)
             }
         }
         .onChange(of: selected?.id, initial: true) { _, day in
@@ -941,7 +925,11 @@ private struct PriceHistoryChart: View {
     @ViewBuilder
     private func interactiveChart<Content: View>(_ chart: Content, selected: DayPrice?,
                                                  position: @escaping (Int) -> Double, records: [PriceRecord]) -> some View {
-        if showsRecentDays {
+        if comparisonPrice != nil {
+            // 記録画面でもパネル幅いっぱいに取り、推移グラフと同じ高さで表示する
+            chart.frame(maxWidth: .infinity)
+                .frame(height: recentChartHeight)
+        } else if showsRecentDays {
             // 価格の点が重なっても、同じ日の枠をタップすればすべての記録を開ける
             chart.chartOverlay { proxy in
                 GeometryReader { geometry in
@@ -958,6 +946,7 @@ private struct PriceHistoryChart: View {
                     }
                 }
             }
+            .frame(height: recentChartHeight)
         } else {
             // 期間や店舗を指定するグラフでは既存の吹き出しで詳細を表示する
             chart.chartYAxisLabel("円")
@@ -978,6 +967,7 @@ private struct PriceHistoryChart: View {
                             .onDisappear { onBubble(nil) }
                     }
                 }
+                .frame(height: 214)
         }
     }
 
@@ -1009,9 +999,9 @@ private struct PriceHistoryChart: View {
     private func recordSymbol(_ point: RecordPoint, selected: Bool) -> some View {
         // 購入済みは塗りつぶし、底値と選択中の点は少し大きくする
         let size: CGFloat = selected ? 12 : (point.isBottom ? 11 : 8)
-        let outline: Color = selected ? .orange : .accentColor
+        let outline: Color = selected ? .orange : historyColor
         return Circle()
-            .fill(point.purchased && !selected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground))
+            .fill(point.purchased && !selected ? historyColor : Color(uiColor: .secondarySystemGroupedBackground))
             .overlay { Circle().strokeBorder(outline, lineWidth: 2) }
             .frame(width: size, height: size)
     }

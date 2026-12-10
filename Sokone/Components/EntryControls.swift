@@ -12,6 +12,87 @@ extension View {
     }
 }
 
+/// 価格の推移と記録画面で、商品名とメモの表示を揃える
+struct ProductSummary: View {
+    let name: String
+    let memo: String?
+    var announcesProduct = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.headline).oneLineName()
+                .accessibilityLabel(announcesProduct ? Text("商品 \(name)") : Text(name))
+            // メモは行数を制限せず、横幅に合わせて折り返す
+            if let memo, !memo.isEmpty {
+                Text(memo).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 商品一覧と記録一覧で、並べ替えボタンの外観と選択状態の表示を揃える
+struct SortControls<Option: Hashable>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let options: [Option]
+    let selection: Option
+    let ascending: Bool?
+    let title: (Option) -> LocalizedStringKey
+    let onSelect: (Option) -> Void
+
+    var body: some View {
+        // 外枠の内側をボタンより暗くし、薄い影でボタンを浮かせる
+        let trackColor = colorScheme == .dark ? Color.black.opacity(0.32) : Color(uiColor: .systemGray5)
+        let buttonColor = Color(uiColor: .tertiarySystemGroupedBackground)
+        return HStack(spacing: 4) {
+            ForEach(options, id: \.self) { option in
+                let selected = selection == option
+                let direction = selected ? ascending : nil
+                Button {
+                    onSelect(option)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(title(option)).oneLineName()
+                        if let direction {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.caption.weight(.bold))
+                                .scaleEffect(x: 1, y: direction ? -1 : 1)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 4)
+                    // ラベルの上下に少し余裕を持たせ、大きな文字では高さを広げる
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(buttonColor)
+                            .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
+                            .overlay {
+                                if selected {
+                                    RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.14))
+                                }
+                            }
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.35))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityValue(direction.map { $0 ? Text("昇順") : Text("降順") } ?? Text(""))
+            }
+        }
+        .padding(3)
+        .background(trackColor, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.secondary.opacity(0.28)) }
+    }
+}
+
 /// 店名・商品名の入力欄。長い名前は欄の幅に収まるまで文字を縮め、1行で全体を見せる
 struct OneLineNameField: View {
     let title: String

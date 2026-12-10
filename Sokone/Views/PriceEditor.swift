@@ -177,35 +177,14 @@ struct PriceEditor<AdditionalContent: View>: View {
                     // 新規と編集で同じパネルを使い、商品名は日付の上に固定表示する
                     Section {
                         if let item = newProduct ?? product {
-                            VStack(alignment: .leading, spacing: 4) {
-                                // 見出しは付けず、商品名を左寄せで表示する
-                                Text(item.name).oneLineName()
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .accessibilityLabel(Text("商品 \(item.name)"))
-                                // 2行目以降にメモを行数の制限なく全文表示する
-                                if let memo = item.memo, !memo.isEmpty {
-                                    Text(memo).font(.footnote).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .listRowInsets(recordRowInsets)
+                            // 商品セルは価格の推移と同じ標準の行余白を使う
+                            ProductSummary(name: item.name, memo: item.memo, announcesProduct: true)
                         }
                         datePicker
                             .listRowInsets(recordRowInsets)
                         VStack(spacing: 2) {
                             priceInputField
-                            // 価格欄の下に、推移グラフと同じ基準で判定を示す
-                            if let verdict = priceVerdict {
-                                // Label は丸と文字の間が広いため、HStack で間隔を詰める
-                                HStack(spacing: 3) {
-                                    Image(systemName: "circle.fill").font(.caption2).foregroundStyle(verdict.color)
-                                        .accessibilityHidden(true)
-                                    Text(verdict.title)
-                                }
-                                .font(.footnote.weight(.semibold))
-                                .frame(maxWidth: .infinity, alignment: .center)
-                            }
+                            recordPriceComparison
                         }
                         .listRowInsets(recordRowInsets)
                         // 買ったときだけオンにする。新しい記録では初期値をオフにする
@@ -296,14 +275,35 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    private var priceVerdict: (title: LocalizedStringKey, color: Color)? {
-        guard let value = try? preview.get() else { return nil }
+    @ViewBuilder
+    private var recordPriceComparison: some View {
         // 選んだ日付までの履歴を使い、編集時はその記録自体を比較から外す
-        let day = RecordDay.key(date)
-        let history = records.filter { $0.productID == productID && $0.id != record?.id }
-        guard let verdict = PriceTrendReference(history, through: day).verdict(for: value.taxInclusiveUnitPrice) else { return nil }
+        if let value = try? preview.get() {
+            let price = value.taxInclusiveUnitPrice
+            let history = records.filter { $0.productID == productID && $0.id != record?.id }
+            let reference = PriceTrendReference(history, through: RecordDay.key(date))
+            if !reference.recent.isEmpty {
+                if let verdict = reference.verdict(for: price) {
+                    let display = priceVerdict(verdict)
+                    HStack(spacing: 3) {
+                        Image(systemName: "circle.fill").font(.caption2).foregroundStyle(display.color)
+                            .accessibilityHidden(true)
+                        Text(display.title)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                PriceHistoryChart(records: reference.recent, stores: [], showsRecentDays: true,
+                                  buyTimeCeiling: reference.buyTimeCeiling, comparisonPrice: price)
+                    .padding(.top, 4)
+            }
+        }
+    }
+
+    private func priceVerdict(_ verdict: PriceTrendReference.Verdict) -> (title: LocalizedStringKey, color: Color) {
+        // 価格の判定に応じて短い文言と色を表示する
         switch verdict {
-        case .bottom: return ("底値だ", .blue)
+        case .bottom: return ("底値だよ", .blue)
         case .buyTime: return ("買いどき", .green)
         case .expensive: return ("高いよ", .orange)
         }
@@ -316,6 +316,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 showsPaymentTotal: true,
                                 paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
                                 sheetTitle: sheetTitle,
+                                amountFont: isEstimate ? .body : .title3.weight(.semibold),
                                 opensAutomatically: recordsPurchase && record == nil && !hasPrice) {
             rememberProductPriceSettings()
             if isEstimate { celebrateIfNeeded() }

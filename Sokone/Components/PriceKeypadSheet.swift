@@ -12,6 +12,7 @@ struct PriceKeypadField: View {
     // 仮入力と買い値の記録で、同じ支払額欄にそれぞれの画面名を使う
     var paymentTitle: LocalizedStringKey = "今日の価格（支払額）"
     var sheetTitle: LocalizedStringKey = "今日の価格"
+    var amountFont: Font = .body
     var opensAutomatically = false
     let onConfirm: () -> Void
     @AppStorage("priceKeypadTaxBasis") private var preferredTaxBasis: TaxBasis = .excluding
@@ -39,6 +40,7 @@ struct PriceKeypadField: View {
         return Button(action: openSheet) {
             LabeledContent(title) {
                 (amount.map(decimalText) ?? Text("入力 円"))
+                    .font(amount == nil ? .body : amountFont)
                     .monospacedDigit()
                     .foregroundStyle(amount == nil ? Color.secondary : Color.accentColor)
             }

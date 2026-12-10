@@ -33,5 +33,46 @@ Sokone / 底値メモ
 商品一覧のソートは、よく見る／よく買う／価格　の降順／昇順
 
 
+----------------------------------------------------------
+Nenrin,DialSplit,Vitalin のように fastlane を使い次の ja のメタデータを生成したい
+fastlane/metadata
+　description
+　keywords
+　promotional_text　類似アプリが多いので新規性を強調したい
+　release_notes
+　subtitle
+
+fastlane/screenshots に次の画面を用意したい
+　1.主画面
+　2.商品1の 価格の推移画面
+　3.商品2の 価格の推移画面
+----------------------------------------------------------
+！先に画面キャプチャを作ってから以下を作成指示する
+Nenrin,DialSplit,Vitalin のように azukid.com, readme.md に記載したい
+- 取扱説明の日本語版は `GitWork/azukid.com/docs/jp/sumpo/Sokone/` に配置
+- 取扱説明の英語版は `GitWork/azukid.com/docs/en/sumpo/Sokone/` に配置
+- 言語ロケールは、ja に対応
+
+----------------------------------------------------------
+1.0.0 リリース
+- 
+- 
+-----
+fastlane メタデータを更新して
+1.0.0 審査中、README.mdの開発ガイド、公開アプリパネル、取扱説明を更新して
+-----
+cd /Users/sumpositive/GitLocal/AgeMemo
+fastlane preview_metadata
+fastlane upload_metadata
+---
+fastlane screenshots
+fastlane upload_screenshots
+-----
+本日　1.0.0 公開、README.mdの開発ガイド、公開アプリパネル、取扱説明を更新して
+AppStoreリンクも掲載して
+https://apps.apple.com/jp/app/%E5%92%8C%E6%9A%A6%E5%B9%B4%E9%BD%A2%E3%83%A1%E3%83%A2/id6805710017
+------------------------------------------------
+
+
 
 

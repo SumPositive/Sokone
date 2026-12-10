@@ -53,6 +53,17 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ADMOB_APP_ID: "ca-app-pub-3940256099942544~1458002511"
         ADMOB_BANNER_UNIT_ID: ""
+  SokoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - SokoneUITests
+    dependencies:
+      - target: Sokone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.azukid.sokone.uitests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Sokone:
     build:
@@ -60,5 +71,8 @@ schemes:
         Sokone: all
     run:
       config: Debug
+    test:
+      targets:
+        - SokoneUITests
     archive:
       config: Release

@@ -172,6 +172,8 @@ struct CatalogHome: View {
     @Query private var records: [PriceRecord]
     @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
     @AppStorage("catalogSortAscending") private var sortAscending = false
+    // 新規商品の先頭表示は一覧の状態として管理し、指定順の番号には書き込まない
+    @State private var newlyAddedProductIDs: [UUID] = []
     @State private var productEditMode: EditMode = .inactive
     @State private var reorderError = false
     @FocusState private var searchFocused: Bool
@@ -351,11 +353,11 @@ struct CatalogHome: View {
                 """)
         }
         .sheet(item: $editorRequest) { request in
-            // 新規追加を保存したときだけ検索欄を消す
+            // シートから追加した場合も、保存に成功してから先頭表示する
             ProductEditor(product: products.first { $0.id == request.choice?.id }, name: request.name,
-                          initialTags: request.choice == nil ? tagsForNewProduct : [], onSave: { _ in
+                          initialTags: request.choice == nil ? tagsForNewProduct : [], onSave: { product in
                 if request.choice == nil {
-                    search = ""
+                    showNewProductFirst(product)
                 }
             })
         }
@@ -387,48 +389,20 @@ struct CatalogHome: View {
     }
 
     private var sortControls: some View {
-        HStack(spacing: 4) {
-            ForEach(SortOrder.allCases, id: \.self) { option in
-                let selected = sortOrder == option
-                Button {
-                    // 指定順の移動は見出しのボタンで開始し、自動順だけ再タップで昇順と降順を切り替える
-                    if selected && option != .manual {
-                        sortAscending.toggle()
-                    } else if !selected {
-                        productEditMode = .inactive
-                        sortOrder = option
-                        sortAscending = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(option.title)
-                            .lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
-                        if selected && option != .manual {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .font(.caption.weight(.bold))
-                                .scaleEffect(x: 1, y: sortAscending ? -1 : 1)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(selected ? Color.accentColor.opacity(0.14) : Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.35))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityValue(selected && option != .manual ? (sortAscending ? Text("昇順") : Text("降順")) : Text(""))
+        SortControls(options: SortOrder.allCases, selection: sortOrder,
+                     ascending: sortOrder == .manual ? nil : sortAscending, title: { $0.title }) { option in
+            // 指定順の移動は見出しのボタンで開始し、自動順だけ再タップで昇順と降順を切り替える
+            let selected = sortOrder == option
+            guard !selected || option != .manual else { return }
+            newlyAddedProductIDs.removeAll()
+            if selected {
+                sortAscending.toggle()
+            } else {
+                productEditMode = .inactive
+                sortOrder = option
+                sortAscending = false
             }
         }
-        .padding(2)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.28)) }
     }
 
     private func matches(_ product: Product) -> Bool {
@@ -458,11 +432,17 @@ struct CatalogHome: View {
             }
             history[record.productID] = summary
         }
-        return products.map { product in
+        let rows = products.map { product in
             let summary = history[product.id]
-            return ProductRow(product: product, purchases: summary?.purchases ?? 0,
-                              price: summary?.latest?.comparablePrice)
-        }.sorted(by: ordered)
+            return ProductRow(product: product, purchases: summary?.purchases ?? 0, price: summary?.latest?.comparablePrice)
+        }
+        // 絞り込みに合う新規商品だけを、追加が新しい順に先頭へ並べる
+        let newOrder = Dictionary(uniqueKeysWithValues: newlyAddedProductIDs.reversed().enumerated().map { ($0.element, $0.offset) })
+        return rows.sorted { lhs, rhs in
+            let left = newOrder[lhs.id] ?? Int.max
+            let right = newOrder[rhs.id] ?? Int.max
+            return left == right ? ordered(lhs, rhs) : left < right
+        }
     }
 
     private func ordered(_ lhs: ProductRow, _ rhs: ProductRow) -> Bool {
@@ -502,7 +482,9 @@ struct CatalogHome: View {
     private func moveProducts(_ source: IndexSet, to destination: Int, in rows: [ProductRow]) {
         var moved = rows.map(\.product)
         moved.move(fromOffsets: source, toOffset: destination)
-        let visibleIDs = Set(rows.map(\.id))
+        let originalIDs = rows.map(\.id)
+        guard moved.map(\.id) != originalIDs else { return }
+        let visibleIDs = Set(originalIDs)
         var replacement = moved.makeIterator()
 
         // 絞り込み中は表示中の商品の位置だけを入れ替える
@@ -512,6 +494,8 @@ struct CatalogHome: View {
         }
         do {
             try context.save()
+            // ドラッグ後の順序を保存できたら、一時的な先頭表示を解除する
+            newlyAddedProductIDs.removeAll()
             reorderError = false
         } catch {
             context.rollback()
@@ -601,11 +585,17 @@ struct CatalogHome: View {
         let product = Product(name: name)
         product.tags = tagsForNewProduct
         if context.saveNew(product) {
-            search = ""
+            showNewProductFirst(product)
             openProduct(product)
         } else {
             editorRequest = CatalogEditRequest(name: name)
         }
+    }
+
+    private func showNewProductFirst(_ product: Product) {
+        // 検索を解除すると、追加された商品と既存の商品を同じ一覧で確認できる
+        newlyAddedProductIDs.append(product.id)
+        search = ""
     }
 
     private func openProduct(_ product: Product) {

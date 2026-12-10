@@ -12,6 +12,11 @@ struct SokoneApp: App {
     private let storage: Result<ModelContainer, Error> = Result {
         // タグ名を商品への割り当てと別に保存する
         let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SOKONE_SCREENSHOTS") {
+            return try screenshotContainer(for: schema)
+        }
+        #endif
         let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         return try ModelContainer(for: schema, configurations: [configuration])
     }
@@ -58,3 +63,43 @@ struct SokoneApp: App {
         }
     }
 }
+
+#if DEBUG
+// 撮影用データはメモリ内だけに保存し、起動日からの相対日付で履歴を用意する
+@MainActor
+private func screenshotContainer(for schema: Schema) throws -> ModelContainer {
+    let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+    let container = try ModelContainer(for: schema, configurations: [configuration])
+    let context = container.mainContext
+    let markets = [Store(name: "みどりスーパー"), Store(name: "まちの食品館"), Store(name: "ひだまりマート")]
+    for market in markets { context.insert(market) }
+
+    let samples: [(name: String, memo: String, tags: [String], prices: [Int])] = [
+        ("☕️コーヒー粉", "深煎りブレンド 240g", ["お気に入り", "飲み物"], [698, 648, 598, 698, 578, 648, 618, 598]),
+        ("🥚たまご", "10個入り", ["食品", "常備品"], [298, 278, 258, 298, 238, 278, 248, 268]),
+        ("🥛牛乳", "成分無調整 1L", ["飲み物", "常備品"], [228, 218, 208, 228, 218]),
+        ("🍞食パン", "6枚切り", ["食品", "常備品"], [198, 178, 188, 168]),
+        ("🧻ティッシュ", "5箱パック", ["日用品"], [428, 398, 378]),
+        ("🥟冷凍餃子", "12個入り", ["食品", "冷凍"], [298, 278, 248])
+    ]
+    let today = RecordDay.key(.now)
+    for (index, sample) in samples.enumerated() {
+        let product = Product(name: sample.name)
+        product.memo = sample.memo
+        product.tags = sample.tags
+        product.manualOrder = index
+        context.insert(product)
+
+        for (offset, price) in sample.prices.reversed().enumerated() {
+            let input = PriceInput(mode: .direct, directPrice: String(price))
+            let record = try PriceRecord(productID: product.id, storeID: markets[offset % markets.count].id,
+                                         day: RecordDay.offset(today, by: -(offset * 4)), listPrice: nil,
+                                         input: input, result: PriceCalculator.calculate(input))
+            record.wasPurchased = offset % 3 != 2
+            context.insert(record)
+        }
+    }
+    try context.save()
+    return container
+}
+#endif

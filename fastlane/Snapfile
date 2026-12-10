@@ -1,0 +1,12 @@
+# iPhone と iPad で同じ3画面を日本語で撮影する
+devices(["iPhone 17 Pro Max", "iPad Pro 13-inch (M5)"])
+languages(["ja"])
+project("Sokone.xcodeproj")
+scheme("Sokone")
+only_testing(["SokoneUITests/SokoneUITests/testTakeScreenshots"])
+output_directory("./fastlane/screenshots")
+
+# テストを逐次実行し、ステータスバーの表示を揃える
+concurrent_simulators(false)
+stop_after_first_error(true)
+override_status_bar(true)

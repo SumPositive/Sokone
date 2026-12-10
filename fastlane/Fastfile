@@ -1,0 +1,41 @@
+default_platform(:ios)
+
+# App Store Connect の鍵は環境変数から読み込む
+def load_asc_api_key
+  app_store_connect_api_key(
+    key_id: ENV.fetch("ASC_KEY_ID"),
+    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+    key_filepath: ENV.fetch("ASC_KEY_PATH")
+  )
+end
+
+platform :ios do
+  desc "日本語のテキストメタデータを送信前にプレビューする"
+  lane :preview_metadata do
+    load_asc_api_key
+    deliver(
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      submit_for_review: false,
+      force: false,
+      run_precheck_before_submit: false
+    )
+  end
+
+  desc "日本語のテキストメタデータを反映する（審査提出なし）"
+  lane :upload_metadata do
+    load_asc_api_key
+    deliver(
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      submit_for_review: false,
+      force: true,
+      run_precheck_before_submit: false
+    )
+  end
+
+  desc "主画面と2商品の価格の推移を日本語で撮影する"
+  lane :screenshots do
+    capture_screenshots
+  end
+end
