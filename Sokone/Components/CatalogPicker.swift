@@ -43,16 +43,13 @@ struct CatalogPicker<Editor: View>: View {
     let choices: [CatalogChoice]
     private let fixedChoice: CatalogChoice?
     var selected: UUID?
-    private let compact: Bool
     private let selectionNote: LocalizedStringKey?
     private let helpText: LocalizedStringKey?
-    let onSearchFocus: () -> Void
     let onSelect: (UUID) -> Void
     /// 名前だけで登録して ID を返す。失敗時は nil（追加画面で入力し直す）
     let onCreate: (String) -> UUID?
     let editor: (CatalogEditRequest) -> Editor
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var capsuleHeight: CGFloat = 32
     @State private var search = ""
@@ -61,19 +58,17 @@ struct CatalogPicker<Editor: View>: View {
     private let addIconName = "plus.circle.fill"
 
     init(title: String, choices: [CatalogChoice], fixedChoice: CatalogChoice? = nil,
-         selected: UUID? = nil, compact: Bool = false, selectionNote: LocalizedStringKey? = nil,
+         selected: UUID? = nil, selectionNote: LocalizedStringKey? = nil,
          helpText: LocalizedStringKey? = nil,
-         onSearchFocus: @escaping () -> Void = {}, onSelect: @escaping (UUID) -> Void,
+         onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping (String) -> UUID?,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
         self.choices = choices
         self.fixedChoice = fixedChoice
         self.selected = selected
-        self.compact = compact
         self.selectionNote = selectionNote
         self.helpText = helpText
-        self.onSearchFocus = onSearchFocus
         self.onSelect = onSelect
         self.onCreate = onCreate
         self.editor = editor
@@ -85,42 +80,48 @@ struct CatalogPicker<Editor: View>: View {
     }
     private var keyword: String { searchKey(search) }
     private var canAdd: Bool { !keyword.isEmpty && !available.contains { searchKey($0.name) == keyword } }
-    // 記録フォームの店舗一覧は、商品タグと同じ間隔で並べる
-    private var candidateSpacing: CGFloat { compact ? CompactCatalogSpacing.horizontal : 8 }
-    private var candidateRowSpacing: CGFloat { compact ? CompactCatalogSpacing.vertical : 8 }
-    private var capsuleMinHeight: CGFloat { compact ? CompactCatalogSpacing.minimumHeight : 44 }
-
     var body: some View {
         let available = available
         let visible = available.filter { choice in
             keyword.isEmpty || searchKey(choice.name).contains(keyword) || searchKey(choice.detail).contains(keyword)
         }
-        Group {
-            if compact {
-                // 商品編集のタグ欄と同じフォーム行にして、区切り線と内側の余白を揃える
-                Section {
-                    searchBar.id(title)
-                    candidateContent(visible, in: available)
-                } header: {
-                    heading
-                }
-            } else {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        heading.padding(.horizontal, 16)
-                        VStack(alignment: .leading, spacing: 10) {
-                            searchBar
-                            if !visible.isEmpty { Divider() }
-                            candidateContent(visible, in: available)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        CatalogSheet(title: LocalizedStringKey(title), isInputFocused: searchFocused) {
+            // 検索と候補をシートの地に直接配置し、間に区切り線を入れる
+            VStack(alignment: .leading, spacing: 10) {
+                searchBar
+                Divider()
+                candidateContent(visible, in: available)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        } actions: {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 4) {
+                    Text(LocalizedStringKey(title))
+                        .font(.headline)
+                        .oneLineName()
+                        .accessibilityAddTraits(.isHeader)
+                    Button {
+                        searchFocused = false
+                        destination = .help
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .id(title)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(title)の選び方")
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    searchFocused = false
+                    destination = .manage
+                } label: {
+                    Label("編集", systemImage: "square.and.pencil").labelStyle(.titleAndIcon)
+                }
+                .accessibilityLabel("\(title)を編集")
             }
         }
         .sheet(item: $destination, onDismiss: finishAdding) { screen in
@@ -134,46 +135,6 @@ struct CatalogPicker<Editor: View>: View {
                 HelpTextSheet(text: helpText ?? "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
             }
         }
-        .task(id: searchFocused) {
-            guard searchFocused else { return }
-            // キーボードの表示に合わせて検索欄と候補を画面内に収める
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            if searchFocused {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { onSearchFocus() }
-            }
-        }
-    }
-
-    private var heading: some View {
-        HStack(spacing: 7) {
-            panelHeading(LocalizedStringKey(title))
-            Button {
-                searchFocused = false
-                destination = .help
-            } label: {
-                Image(systemName: "questionmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(title)の選び方")
-            Spacer()
-            Button {
-                searchFocused = false
-                destination = .manage
-            } label: {
-                // アイコンと文字を近づけて一つのボタンとして表示する
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.pencil")
-                    Text("編集")
-                }
-                .font(.footnote)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("\(title)を編集")
-        }
-        .frame(minHeight: compact ? nil : 34)
     }
 
     private var searchBar: some View {
@@ -185,7 +146,7 @@ struct CatalogPicker<Editor: View>: View {
     }
 
     private func candidateContent(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 10) {
+        VStack(alignment: .leading, spacing: 4) {
             candidates(visible, in: available)
             // 初期選択の理由は候補の下に表示する
             if let selectionNote {
@@ -213,10 +174,12 @@ struct CatalogPicker<Editor: View>: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else {
-                AZFlowLayout(spacing: candidateSpacing, rowSpacing: candidateRowSpacing, alignment: .leading, packToFill: true) {
+                // 候補を空き幅に繰り上げず、折り返し後も利用件数順を保つ
+                AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: CompactCatalogSpacing.vertical,
+                             alignment: .leading) {
                     ForEach(visible) { choice in
                         CatalogCapsule(title: choice.label(in: available), selected: choice.id == selected,
-                                       minHeight: capsuleMinHeight) {
+                                       minHeight: CompactCatalogSpacing.minimumHeight) {
                             searchFocused = false
                             onSelect(choice.id)
                         }
@@ -226,7 +189,7 @@ struct CatalogPicker<Editor: View>: View {
         }
         // 絞り込みで候補が減っても、入力中は2行分の高さを確保する
         .frame(maxWidth: .infinity,
-               minHeight: searchFocused ? 2 * max(capsuleMinHeight, capsuleHeight) + candidateRowSpacing : nil,
+               minHeight: searchFocused ? 2 * max(CompactCatalogSpacing.minimumHeight, capsuleHeight) + CompactCatalogSpacing.vertical : nil,
                alignment: .topLeading)
     }
 
@@ -322,18 +285,99 @@ struct CatalogCapsule: View {
     }
 }
 
+// 店舗の選択と編集で、内容の高さに合わせたシートを共通化する
+struct CatalogSheet<Content: View, Actions: ToolbarContent>: View {
+    let title: LocalizedStringKey
+    var isInputFocused = false
+    var background = Color(uiColor: .systemBackground)
+    var showsCancel = false
+    @ViewBuilder let content: () -> Content
+    @ToolbarContentBuilder let actions: () -> Actions
+    @Environment(\.dismiss) private var dismiss
+    @State private var contentHeight: CGFloat = 0
+    @State private var mediumViewport: CGSize = .zero
+    @State private var fittedDetent: PresentationDetent = .medium
+    @State private var selectedDetent: PresentationDetent = .medium
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                content()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        contentHeight = height
+                        updateFittedDetent()
+                    }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                measureMediumViewport(size)
+            }
+            .onChange(of: isInputFocused) { _, focused in
+                if !focused { updateFittedDetent() }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if showsCancel {
+                        Button("キャンセル") { dismiss() }
+                    } else {
+                        Button { dismiss() } label: {
+                            Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                        }
+                    }
+                }
+                actions()
+            }
+        }
+        .presentationBackground(background)
+        .presentationDetents([fittedDetent, .large], selection: $selectedDetent)
+        .presentationDragIndicator(.visible)
+        .presentationContentInteraction(.scrolls)
+    }
+
+    private func measureMediumViewport(_ size: CGSize) {
+        guard !isInputFocused, selectedDetent != .large, 0 < size.height else { return }
+        // 画面幅が変わったら、ミドルの表示領域を測り直す
+        if mediumViewport.width != size.width, selectedDetent != .medium {
+            mediumViewport = .zero
+            fittedDetent = .medium
+            selectedDetent = .medium
+            return
+        }
+        guard selectedDetent == .medium else { return }
+        if mediumViewport.width != size.width || mediumViewport.height < size.height {
+            mediumViewport = size
+        }
+        updateFittedDetent()
+    }
+
+    private func updateFittedDetent() {
+        guard !isInputFocused, 0 < contentHeight, 0 < mediumViewport.height else { return }
+        // ミドル未満に収まるときだけ、タイトル行を含む高さまで縮める
+        let titleAllowance: CGFloat = 60
+        let minimumReduction: CGFloat = 12
+        let compactDetent: PresentationDetent = contentHeight + minimumReduction < mediumViewport.height
+            ? .height((contentHeight + titleAllowance).rounded(.up)) : .medium
+        fittedDetent = compactDetent
+        // ハンドルで最大まで広げた場合は、一覧が変わっても高さを保つ
+        if selectedDetent != .large { selectedDetent = compactDetent }
+    }
+}
+
 private struct CatalogManagement<Editor: View>: View {
     let title: String
     let choices: [CatalogChoice]
     let editor: (CatalogEditRequest) -> Editor
-    @Environment(\.dismiss) private var dismiss
     @State private var request: CatalogEditRequest?
 
     var body: some View {
-        NavigationStack {
-            List {
+        CatalogSheet(title: "店舗編集", background: Color(uiColor: .systemGroupedBackground)) {
+            // 行の実際の高さを測れるよう、編集一覧もスクロール内にまとめる
+            VStack(spacing: 0) {
                 if choices.isEmpty {
                     Text("登録済みの\(title)がありません").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
                 ForEach(choices) { choice in
                     Button {
@@ -348,20 +392,23 @@ private struct CatalogManagement<Editor: View>: View {
                             if choice.archived { Image(systemName: "archivebox").accessibilityLabel("アーカイブ（非表示）") }
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 48)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    if choice.id != choices.last?.id { Divider() }
                 }
             }
-            .navigationTitle("\(title)の編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("追加", systemImage: "plus") { request = CatalogEditRequest() }
-                }
+            .padding(.horizontal, 16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        } actions: {
+            ToolbarItem(placement: .principal) {
+                Text("店舗編集").font(.headline).accessibilityAddTraits(.isHeader)
             }
-            .sheet(item: $request) { editor($0) }
         }
+        .sheet(item: $request) { editor($0) }
     }
 }

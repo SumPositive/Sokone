@@ -57,12 +57,16 @@ struct PriceKeypadField: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id: opensAutomatically) {
-            guard opensAutomatically, !checkedInitialPresentation else { return }
-            // 新しい記録への画面遷移を待ち、シートが先に開いたように見えるのを防ぐ
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            guard !Task.isCancelled, !checkedInitialPresentation else { return }
-            openSheet()
+        .background {
+            if opensAutomatically && !checkedInitialPresentation {
+                // 親画面の表示が完了した直後に一度だけ開く
+                PriceKeypadAppearanceObserver {
+                    guard !checkedInitialPresentation else { return }
+                    openSheet()
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
         .sheet(isPresented: $showing) {
             let initial = initialSheetInput
@@ -97,6 +101,26 @@ struct PriceKeypadField: View {
         var draft = input
         if showsPaymentTotal && clean(draft.price).isEmpty { draft.tax = preferredTaxBasis }
         return draft
+    }
+}
+
+// 画面遷移が終わってから価格シートを開くため、UIKitの表示完了を監視する
+private struct PriceKeypadAppearanceObserver: UIViewControllerRepresentable {
+    let onAppear: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onAppear = onAppear
+    }
+
+    final class Controller: UIViewController {
+        var onAppear: (() -> Void)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onAppear?()
+        }
     }
 }
 

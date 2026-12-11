@@ -41,6 +41,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var storeID: UUID
     @State private var date: Date
     @State private var showingCalendar = false
+    @State private var showingStorePicker = false
     @State private var selectedChartDays: [Int] = []
     @State private var input: PriceInput
     @State private var error: String?
@@ -81,11 +82,6 @@ struct PriceEditor<AdditionalContent: View>: View {
         _wasPurchased = State(initialValue: wasPurchased)
         _memo = State(initialValue: record?.memo ?? "")
         _calculationVersion = State(initialValue: version)
-        if record == nil, let product {
-            // 一覧から開いたときは、選んだ商品の履歴だけを読み込む
-            let id = product.id
-            _records = Query(filter: #Predicate<PriceRecord> { $0.productID == id })
-        }
         var initial = PriceInput()
         if let template = priorStore?.pricing {
             initial.adjustments = template.currentAdjustments
@@ -114,8 +110,13 @@ struct PriceEditor<AdditionalContent: View>: View {
         return stores.first { $0.id == id }
             ?? (try? context.fetch(FetchDescriptor<Store>(predicate: #Predicate { $0.id == id })))?.first
     }
+    // 店舗の並び順には全記録を使い、価格比較には対象商品の履歴だけを使う
+    private var productHistory: [PriceRecord] {
+        records.filter { $0.productID == productID && $0.id != record?.id }
+    }
+
     private func comparison() -> PriceStats {
-        let comparable = records.filter { $0.productID == productID && $0.id != record?.id }
+        let comparable = productHistory
         if record == nil {
             let comparisonDate = isEstimate && !preparingRecord ? Date.now : date
             return PriceStats.through(RecordDay.key(comparisonDate), in: comparable)
@@ -124,7 +125,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
     /// 比較中の商品で最も新しい記録（店舗は問わない）
     private var latestRecord: PriceRecord? {
-        records.filter { $0.productID == productID && $0.id != record?.id && $0.comparablePrice != nil }
+        productHistory.filter { $0.comparablePrice != nil }
             .max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
     }
     private var isEstimate: Bool { record == nil && !recordsPurchase }
@@ -180,12 +181,12 @@ struct PriceEditor<AdditionalContent: View>: View {
                     if preparingRecord {
                         Section {
                             datePicker.id("record-details")
+                            storePickerRow
                             Toggle("買いました", isOn: $wasPurchased)
                             memoField
                         } header: {
                             panelHeading("記録情報")
                         }
-                        storePicker(scroll)
                         Section {
                             Button("保存", action: save).disabled(!canSave)
                             Button("比較に戻る") {
@@ -203,13 +204,19 @@ struct PriceEditor<AdditionalContent: View>: View {
                         }
                         datePicker
                             .listRowInsets(recordRowInsets)
-                            .listRowSeparator(.hidden, edges: .bottom)
-                        VStack(spacing: 2) {
-                            priceInputField
-                                // 空色は入力する価格欄に敷き、比較グラフの白地は保つ
-                                .padding(.horizontal, 10)
-                                .background(colors.priceBackground, in: RoundedRectangle(cornerRadius: 12))
-                            if let comparison {
+                        storePickerRow
+                            .listRowInsets(recordRowInsets)
+                        // 価格欄の区切り線は金額側ではなく、ほかのセルと同じ左端から引く
+                        priceInputField
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                            .listRowInsets(recordRowInsets)
+                        memoField
+                            .listRowInsets(recordRowInsets)
+                    }
+                    if let comparison {
+                        // 価格が入ったら、判定と購入状態、グラフの詳細を見出しなしの別パネルにまとめる
+                        Section {
+                            VStack(spacing: 2) {
                                 purchaseStatusRow(verdict: comparison.reference.verdict(for: comparison.draft.price))
                                 if !comparison.reference.chartRecords.isEmpty {
                                     RecentPriceChart(records: comparison.reference.chartRecords,
@@ -217,21 +224,20 @@ struct PriceEditor<AdditionalContent: View>: View {
                                                      comparison: comparison.draft) { selectedChartDays = $0 }
                                 }
                             }
-                        }
-                        .listRowInsets(recordRowInsets)
-                        // 色付きの入力欄に接する区切り線は、隣接行の側からも外す
-                        .listRowSeparator(.hidden)
-                        if let comparison, !comparison.reference.chartRecords.isEmpty {
-                            // 入力中のフォームを保ったまま、選んだ日付の詳細を確認できるようにする
-                            ChartDayDetails(days: selectedChartDays, records: comparison.history, stores: stores,
-                                            comparison: comparison.draft) { _, label in label }
+                            .listRowInsets(recordRowInsets)
+                            .listRowSeparator(.hidden)
+                            if !comparison.reference.chartRecords.isEmpty {
+                                // フォームで変更した店名やメモを、保存前でもグラフの詳細に反映する
+                                ChartDayDetails(days: selectedChartDays, records: comparison.history, stores: stores,
+                                                comparison: comparison.draft,
+                                                comparisonStoreName: record.map { _ in store?.name ?? Store.unknownName },
+                                                comparisonMemo: record == nil ? nil : memo) { _, label in
+                                    label
+                                }
                                 .listRowInsets(recordRowInsets)
+                            }
                         }
-                        memoField
-                            // パネル下端には、店舗などのフォーム行と同じ標準の余白を使う
-                            .listRowSeparator(.hidden, edges: .top)
                     }
-                    storePicker(scroll)
                     if hasPrice, case .failure(let calculationError) = preview {
                         Section { Text(calculationError.localizedDescription).foregroundStyle(.red) }
                     }
@@ -241,10 +247,20 @@ struct PriceEditor<AdditionalContent: View>: View {
                 if record != nil {
                     // 保存済みの記録だけ、フォームの末尾から削除できる
                     Section {
-                        Button("この記録を削除する", role: .destructive) {
+                        Button(role: .destructive) {
                             confirmingRecordDeletion = true
+                        } label: {
+                            Text("この記録を削除する")
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .listRowInsets(recordRowInsets)
+                    } header: {
+                        // 削除パネルの上だけ余白を広げる
+                        Color.clear.frame(height: 16).accessibilityHidden(true)
                     }
                 }
             }
@@ -264,6 +280,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             .onChange(of: comparison?.draft.day) { selectedChartDays = [] }
             .scrollDismissesKeyboard(.interactively)
         }
+        .sheet(isPresented: $showingStorePicker) { storePickerSheet }
         .sensoryFeedback(.success, trigger: celebration)
         .confirmationDialog("この価格記録を削除しますか？", isPresented: $confirmingRecordDeletion,
                             titleVisibility: .visible) {
@@ -274,19 +291,14 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private var memoField: some View {
         // 記録メモは入力した行数に合わせて広げる
-        MemoField(text: $memo, limit: PriceRecord.memoLimit, expandsWithText: true,
-                  backgroundColor: Color(uiColor: .tertiarySystemFill))
+        MemoField(text: $memo, limit: PriceRecord.memoLimit, expandsWithText: true)
     }
 
     private var datePicker: some View {
         let dateLocale = RecordDay.gregorianLocale(locale)
+        // 記録一覧と日付の書式を揃え、月日をアクセント色で表示する
         let dateText = RecordDateText(date: date, monthDayFont: .title3, secondaryFont: .footnote,
                                       monthDayColor: .accentColor)
-        // 日付の書式は記録一覧と揃え、編集欄には矢印を添える
-        let value = HStack(alignment: .firstTextBaseline, spacing: 5) {
-            dateText
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-        }
         return Button {
             showingCalendar = true
         } label: {
@@ -294,11 +306,11 @@ struct PriceEditor<AdditionalContent: View>: View {
                 HStack(spacing: 8) {
                     Text("日付").fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 8)
-                    value.fixedSize(horizontal: true, vertical: false)
+                    dateText.fixedSize(horizontal: true, vertical: false)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("日付")
-                    value.frame(maxWidth: .infinity, alignment: .trailing)
+                    dateText.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .frame(minHeight: 40)
@@ -323,17 +335,36 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    private func storePicker(_ scroll: ScrollViewProxy) -> some View {
+    private var storePickerRow: some View {
+        let storeName = store?.name ?? Store.unknownName
+        // 店舗名を右端に揃え、行全体で店舗選択シートを開けるようにする
+        return Button {
+            showingStorePicker = true
+        } label: {
+            HStack(spacing: 5) {
+                Text("店舗").fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                Text(verbatim: storeName)
+                    .foregroundStyle(store == nil ? Color.secondary : Color.accentColor)
+                    .oneLineName()
+            }
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("店舗")
+        .accessibilityValue(storeName)
+    }
+
+    private var storePickerSheet: some View {
         let selected = store?.id ?? Store.unknownID
-        return CatalogPicker(title: "店舗", choices: stores.map(\.choice), fixedChoice: Store.unknownChoice,
-                      selected: selected, compact: !isEstimate,
-                      selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
-                      helpText: storeHelpText,
-                      onSearchFocus: { scroll.scrollTo("店舗", anchor: .top) }, onSelect: selectStore,
-                      onCreate: { name in
-                          let item = Store(name: name)
-                          return context.saveNew(item) ? item.id : nil
-                      }) { request in
+        let choices = Store.choicesByReferenceCount(stores, records: records)
+        return CatalogPicker(title: "店舗", choices: choices, fixedChoice: Store.unknownChoice,
+                             selected: selected, selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
+                             helpText: storeHelpText, onSelect: selectStore, onCreate: { name in
+            let item = Store(name: name)
+            return context.saveNew(item) ? item.id : nil
+        }) { request in
             StoreEditor(store: stores.first { $0.id == request.choice?.id }, name: request.name) { request.onSave($0.id) }
         }
     }
@@ -368,7 +399,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var recordComparison: RecordComparison? {
         // 選んだ日付までの履歴を使い、編集時はその記録自体を比較から外す
         guard hasPrice, let value = try? preview.get() else { return nil }
-        let history = records.filter { $0.productID == productID && $0.id != record?.id }
+        let history = productHistory
         let day = RecordDay.key(date)
         return RecordComparison(draft: .init(day: day, price: value.taxInclusiveUnitPrice, wasPurchased: wasPurchased),
                                 history: history,
@@ -436,8 +467,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
                                 sheetTitle: sheetTitle,
                                 amountFont: isEstimate ? .body : .title3.weight(.semibold),
-                                opensAutomatically: recordsPurchase && record == nil && !hasPrice
-                                    && checkedStoreLocation,
+                                // 店舗の測位と並行して価格を入力できるようにする
+                                opensAutomatically: recordsPurchase && record == nil && !hasPrice,
                                 onOpen: { openedPriceInput = true }) {
             rememberProductPriceSettings()
             if isEstimate { celebrateIfNeeded() }
@@ -496,6 +527,8 @@ struct PriceEditor<AdditionalContent: View>: View {
         if item?.archived != true { rememberStoreSelection(id) }
         if id != storeID { preserveSuggestedStorePricing = false }
         applyStore(id, item: item, canUpdateInput: true)
+        // 選んだ店舗名をフォームに反映してシートを閉じる
+        showingStorePicker = false
     }
 
     private func suggestStoreByLocation() async {
@@ -513,7 +546,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         guard !selectedStoreManually, let location,
               let id = StoreLocationHistory.preferredStore(near: location, in: context, including: activeIDs) else { return }
         suggestedStoreID = id
-        // 価格入力を先に手動で開いていたら、その計算条件を別店舗にコピーしない
+        // 価格入力を先に開いていたら、その計算条件を別店舗にコピーしない
         preserveSuggestedStorePricing = openedPriceInput && id != storeID
         applyStore(id, item: findStore(id), canUpdateInput: !openedPriceInput)
         // 自動選択だけで、キャンセルが必要な変更があった扱いにしない

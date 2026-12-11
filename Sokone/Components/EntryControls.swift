@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 // 価格の推移と記録フォームで、価格欄と買いどきの色を揃える
 struct PricePanelPalette {
@@ -192,22 +193,25 @@ func decimalText(_ string: String) -> Text {
 
 func yenText(_ value: Int) -> Text { yenText(Decimal(value)) }
 
-// 商品メモと記録メモで、入力欄の見た目と文字数制限をそろえる
+// 商品メモと記録メモの入力欄を共通化する
 struct MemoField: View {
     @Binding var text: String
     let limit: Int
     var expandsWithText = false
-    var backgroundColor = Color(uiColor: .secondarySystemFill)
 
     var body: some View {
         Group {
             if expandsWithText {
-                // 空欄は1行にし、折り返しと改行で入力欄を伸ばす
-                TextField("メモ", text: $text, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 4)
+                // 記録メモはフォーム行の横幅をそのまま使い、空欄なら1行分にする
+                ExpandingMemoInput(text: $text, limit: limit)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text("メモ").foregroundStyle(.secondary)
+                                .padding(.top, ExpandingMemoInput.verticalInset)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             } else {
                 TextEditor(text: $text)
                     .scrollContentBackground(.hidden)
@@ -221,15 +225,80 @@ struct MemoField: View {
                                 .accessibilityHidden(true)
                         }
                     }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .accessibilityLabel("メモ")
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(backgroundColor, in: RoundedRectangle(cornerRadius: 10))
         .onChange(of: text) { _, value in
             // 改行や絵文字を含め、Swiftの文字単位で上限まで保持する
-            if limit < value.count { text = String(value.prefix(limit)) }
+            if !expandsWithText, limit < value.count { text = String(value.prefix(limit)) }
+        }
+    }
+}
+
+// 日本語の変換を保持し、折り返しや改行に合わせて記録メモ欄を広げる
+private struct ExpandingMemoInput: UIViewRepresentable {
+    static let verticalInset: CGFloat = 10
+    @Binding var text: String
+    let limit: Int
+
+    func makeCoordinator() -> Coordinator { Coordinator(field: self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .label
+        view.accessibilityLabel = String(localized: "メモ")
+        view.backgroundColor = .clear
+        view.isScrollEnabled = false
+        // プレースホルダーと入力文字の位置をフォーム行の左端で揃える
+        view.textContainerInset = UIEdgeInsets(top: Self.verticalInset, left: 0, bottom: Self.verticalInset, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.field = self
+        // 変換中の下線付き文字やカーソルをSwiftUI側から上書きしない
+        guard view.markedTextRange == nil, view.text != text else { return }
+        view.text = text
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, 0 < width else { return nil }
+        let fittingSize = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let minimumHeight = (uiView.font?.lineHeight ?? 0) + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        return CGSize(width: width, height: ceil(max(minimumHeight, fittingSize.height)))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var field: ExpandingMemoInput
+
+        init(field: ExpandingMemoInput) { self.field = field }
+
+        func textViewDidChange(_ textView: UITextView) { updateText(from: textView) }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            // 変換候補の確定で文字列が変わらない場合も上限を適用する
+            guard textView.markedTextRange == nil, field.limit < (textView.text?.count ?? 0) else { return }
+            updateText(from: textView)
+        }
+
+        private func updateText(from textView: UITextView) {
+            let entered = textView.text ?? ""
+            // 未確定の変換を切り詰めず、文字数の上限は確定後に適用する
+            let value = textView.markedTextRange == nil ? String(entered.prefix(field.limit)) : entered
+            if value != entered {
+                let cursor = min(textView.selectedRange.location, value.utf16.count)
+                textView.text = value
+                textView.selectedRange = NSRange(location: cursor, length: 0)
+            }
+            if field.text != value { field.text = value }
+            textView.invalidateIntrinsicContentSize()
         }
     }
 }
@@ -243,6 +312,7 @@ func panelHeading(_ title: LocalizedStringKey) -> some View {
 // 編集画面で戻る矢印と、変更を破棄する二段階の操作を共通化する
 struct EditorNavigation: ViewModifier {
     let title: LocalizedStringKey
+    var titleIcon: String? = nil
     let hasChanges: Bool
     var showsCloseButton = false
     let canSave: Bool
@@ -260,6 +330,16 @@ struct EditorNavigation: ViewModifier {
             .interactiveDismissDisabled(hasChanges)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
+                if !isDiscardArmed, let titleIcon {
+                    // アイコン付きのタイトルも見出しとして読み上げる
+                    ToolbarItem(placement: .principal) {
+                        Label(title, systemImage: titleIcon)
+                            .labelStyle(.titleAndIcon)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     if hasChanges {
                         Button(action: handleCancel) {

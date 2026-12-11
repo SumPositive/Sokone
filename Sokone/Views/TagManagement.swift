@@ -81,28 +81,27 @@ struct TagManagementSheet: View {
 
     @State private var path: [Page] = []
 
-    private var tags: [String] {
+    private var tags: [CatalogTag] {
         catalogTags(products, including: registeredTags.map(\.name) + draftNames)
     }
 
     var body: some View {
         let tags = tags
-        let counts = tagCounts
         NavigationStack(path: $path) {
             List {
                 if tags.isEmpty {
                     Text("タグがありません").foregroundStyle(.secondary)
                 } else {
                     Section {
-                        ForEach(tags, id: \.self) { tag in
-                            let count = counts[searchKey(tag), default: 0]
-                            NavigationLink(value: Page.edit(tag)) {
+                        // 並べ替えに使った件数をそのまま表示する
+                        ForEach(tags) { tag in
+                            NavigationLink(value: Page.edit(tag.name)) {
                                 HStack {
-                                    Text(tag)
+                                    Text(tag.name)
                                     Spacer()
-                                    Text("\(count)")
+                                    Text("\(tag.productCount)")
                                         .monospacedDigit().foregroundStyle(.secondary)
-                                        .accessibilityLabel("\(count)件の商品")
+                                        .accessibilityLabel("\(tag.productCount)件の商品")
                                 }
                             }
                         }
@@ -139,15 +138,6 @@ struct TagManagementSheet: View {
         .presentationContentInteraction(.resizes)
     }
 
-    private var tagCounts: [String: Int] {
-        // 表記ゆれを同じタグとして扱い、1商品は各タグにつき1件と数える
-        var counts: [String: Int] = [:]
-        for product in products {
-            for key in Set(product.tags.map(searchKey)) { counts[key, default: 0] += 1 }
-        }
-        return counts
-    }
-
     private func productsUsing(_ tag: String) -> [Product] {
         let key = searchKey(tag)
         return products.filter { $0.tags.contains { searchKey($0) == key } }
@@ -173,7 +163,7 @@ struct TagManagementSheet: View {
         let affected = productsUsing(oldName)
         // 既存の名前へまとめる場合は、変更先の表記を使う
         // 既存タグにまとめる場合も、保存する名前の前後の空白・改行は除く
-        let resolved = clean(oldKey == newKey ? newName : (tags.first { searchKey($0) == newKey } ?? newName))
+        let resolved = clean(oldKey == newKey ? newName : (tags.first { $0.id == newKey }?.name ?? newName))
         let edit = ProductTagEdit.rename(from: oldName, to: resolved)
         if master != nil || !affected.isEmpty {
             if oldKey != newKey, destination != nil, let master {

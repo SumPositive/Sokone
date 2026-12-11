@@ -422,6 +422,8 @@ struct ChartDayDetails<RecordContent: View>: View {
     let records: [PriceRecord]
     let stores: [Store]
     var comparison: PriceHistoryChart.Comparison? = nil
+    var comparisonStoreName: String? = nil
+    var comparisonMemo: String? = nil
     @ViewBuilder let recordContent: (PriceRecord, ChartDayDetailRow) -> RecordContent
     @Environment(\.colorScheme) private var colorScheme
 
@@ -443,12 +445,18 @@ struct ChartDayDetails<RecordContent: View>: View {
                 ))
             }
             if let comparison, comparison.day == day {
-                // 横線と同じ色味を使い、明るい背景では文字の明度を落として読みやすくする
-                let textColor: Color = colorScheme == .dark ? .orange : Color(red: 0.68, green: 0.30, blue: 0.04)
-                ChartDayDetailRow(title: Text("今日の価格").foregroundColor(textColor), memo: nil,
+                // 編集中のメモも保存済みの記録と同じ行で全文表示する
+                ChartDayDetailRow(title: comparisonTitle, memo: comparisonMemo,
                                   price: comparison.price, wasPurchased: comparison.wasPurchased)
             }
         }
+    }
+
+    private var comparisonTitle: Text {
+        // 編集中はほかの記録と同じように店名を表示し、新規入力だけをオレンジで示す
+        if let comparisonStoreName { return Text(verbatim: comparisonStoreName) }
+        let textColor: Color = colorScheme == .dark ? .orange : Color(red: 0.68, green: 0.30, blue: 0.04)
+        return Text("今日の価格").foregroundColor(textColor)
     }
 
     private func recordsOnDay(_ day: Int) -> [PricedRecord] {
@@ -471,17 +479,21 @@ struct ChartDayDetailRow: View {
     let wasPurchased: Bool?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 title
-                if let memo, !memo.isEmpty {
-                    Text(memo).font(.caption).foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 8)
+                recordPriceLabel(price.map { yenText($0) } ?? Text(verbatim: "—"),
+                                 wasPurchased: wasPurchased, font: .body)
+                    .layoutPriority(1)
             }
-            Spacer(minLength: 8)
-            recordPriceLabel(price.map { yenText($0) } ?? Text(verbatim: "—"),
-                             wasPurchased: wasPurchased, font: .body)
-                .layoutPriority(1)
+            // メモは店名と価格の下でセルの横幅を使い、改行も含めて全文を表示する
+            if let memo, !memo.isEmpty {
+                Text(verbatim: memo)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
@@ -516,10 +528,12 @@ struct PurchasePriceHistory: View {
     @State private var selectedChartDays: [Int] = []
     @State private var ascending = false
     let product: Product
+    let onEditProduct: () -> Void
     let onAddRecord: () -> Void
 
-    init(product: Product, onAddRecord: @escaping () -> Void) {
+    init(product: Product, onEditProduct: @escaping () -> Void, onAddRecord: @escaping () -> Void) {
         self.product = product
+        self.onEditProduct = onEditProduct
         self.onAddRecord = onAddRecord
         let id = product.id
         _records = Query(filter: #Predicate<PriceRecord> { $0.productID == id },
@@ -534,13 +548,27 @@ struct PurchasePriceHistory: View {
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
         List {
             Section {
-                ProductSummary(name: product.name, memo: product.memo)
-                // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
-                Button(action: onAddRecord) {
-                    Label {
-                        Text("今日の価格を比較して記録する").oneLineName()
-                    } icon: {
-                        Image(systemName: "plus.circle.fill")
+                HStack(spacing: 8) {
+                    ProductSummary(name: product.name, memo: product.memo)
+                    Button(action: onEditProduct) {
+                        // タップ領域を確保したまま、編集アイコンをセルの右端に揃える
+                        Label("編集", systemImage: "square.and.pencil")
+                            .labelStyle(.iconOnly)
+                            .font(.footnote)
+                            .frame(width: 44, height: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("商品を編集")
+                }
+                if !product.archived {
+                    // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
+                    Button(action: onAddRecord) {
+                        Label {
+                            Text("今日の価格を比較して記録する").oneLineName()
+                        } icon: {
+                            Image(systemName: "plus.circle.fill")
+                        }
                     }
                 }
             }
@@ -673,16 +701,21 @@ struct PurchasePriceHistory: View {
     }
 
     private func recordLabel(_ row: RecordRow, storeName: String) -> some View {
-        // 1行目に店舗名、2行目に日付と右寄せの価格を並べる
-        VStack(alignment: .leading, spacing: 1) {
-            // 日付はフォームと同じ書式を使い、一覧では小さい文字で1行に収める
-            Text(storeName).font(.caption).foregroundStyle(.secondary).oneLineName()
+        // 一覧ではメモの改行を空白に置き換え、店名に続けて1行に収める
+        let memo = row.record.memo?.split(whereSeparator: \.isNewline).joined(separator: " ") ?? ""
+        let storeAndMemo = memo.isEmpty ? storeName : "\(storeName)　\(memo)"
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .firstTextBaseline) {
                 RecordDateText(date: RecordDay.date(row.record.day))
                 Spacer(minLength: 8)
                 recordPriceLabel(row.price.map { yenText($0) } ?? Text(verbatim: "—"),
                                  wasPurchased: row.record.wasPurchased)
             }
+            Text(verbatim: storeAndMemo)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .accessibilityElement(children: .combine)
     }
@@ -908,19 +941,12 @@ struct PriceHistoryChart: View {
         let displayedDays = Dictionary(uniqueKeysWithValues: recentGroups.map { ($0.latestDay, $0.days) })
         let recordPoints = recordPoints(in: recentGroups)
         let bandBottom = showsRecentDays ? points.map(\.price).min() : nil
-        let storeIDs = Set(records.filter { $0.comparablePrice != nil }.map(\.storeID))
-        // 「未選択」の記録も、ほかの店舗と同じようにグラフで絞り込める
-        let choices = (storeIDs.contains(Store.unknownID) ? [Store.unknownChoice] : [])
-            + stores.filter { storeIDs.contains($0.id) }.map(\.choice)
+        // 店舗候補と選択解除で、同じ比較対象の店舗IDを使う
+        let comparableRecords: [PriceRecord] = showsRecentDays ? [] : records.filter { $0.comparablePrice != nil }
+        let storeIDs = Set(comparableRecords.map(\.storeID))
         VStack(alignment: .leading, spacing: 12) {
             if !showsRecentDays {
-                Dropdown(title: "期間", selection: $period, options: Period.allCases) { $0.rawValue }
-                AZFlowLayout(spacing: 8, rowSpacing: 6, alignment: .leading) {
-                    Chip(title: "全店舗", selected: storeID == nil) { storeID = nil }
-                    ForEach(choices) { store in
-                        Chip(title: store.label(in: choices), selected: store.id == storeID) { storeID = store.id }
-                    }
-                }
+                calendarFilters(storeIDs: storeIDs, records: comparableRecords)
             }
             if points.isEmpty {
                 Text("この期間の価格記録はありません").foregroundStyle(.secondary)
@@ -947,39 +973,10 @@ struct PriceHistoryChart: View {
                             .lineStyle(StrokeStyle(lineWidth: showsRecentDays ? 1.5 : 1))
                     }
                     if showsRecentDays {
-                        // 日ごとの底値をなめらかにつなぎ、点の間で余計な山や谷が出ないようにする
-                        if 1 < points.count {
-                            ForEach(points) { point in
-                                LineMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
-                                    .interpolationMethod(.monotone)
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        ForEach(recordPoints) { point in
-                            let isComparison = matchesComparison(point)
-                            PointMark(x: .value("日付", position(point.day)), y: .value("税込支払額", point.number))
-                                .symbol {
-                                    recordSymbol(point, selected: selected?.id == point.day)
-                                }
-                                .accessibilityLabel(isComparison ? Text("今日の価格の点")
-                                    : chartDateLabel(displayedDays[point.day] ?? [point.day]))
-                                .accessibilityValue(point.purchased
-                                    ? String(localized: "\(yen(point.price))、買いました") : yen(point.price))
-                        }
+                        recentMarks(points: points, records: recordPoints, displayedDays: displayedDays,
+                                    selectedDay: selected?.id, position: position)
                     } else {
-                        if 1 < points.count {
-                            ForEach(points) { point in
-                                LineMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        ForEach(points) { point in
-                            PointMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
-                                .foregroundStyle(Color.accentColor)
-                                .symbolSize(selected?.id == point.id ? 85 : 31)
-                                .accessibilityLabel(RecordDay.label(point.id))
-                                .accessibilityValue(yen(point.price))
-                        }
+                        calendarMarks(points: points, selectedDay: selected?.id, position: position)
                     }
                 }
                 // 価格帯は背景だけに描き、グラフの目盛や点の選択に影響させない
@@ -1029,6 +1026,63 @@ struct PriceHistoryChart: View {
         .onChange(of: points.map(\.id)) { selectedX = nil }
         .onChange(of: storeIDs) { _, ids in
             if let storeID, !ids.contains(storeID) { self.storeID = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func calendarFilters(storeIDs: Set<UUID>, records: [PriceRecord]) -> some View {
+        // この商品の比較できる記録が多い順に店舗候補を並べる
+        let matchingStores = stores.filter { storeIDs.contains($0.id) }
+        let sortedChoices = Store.choicesByReferenceCount(matchingStores, records: records)
+        let choices = storeIDs.contains(Store.unknownID) ? [Store.unknownChoice] + sortedChoices : sortedChoices
+        Dropdown(title: "期間", selection: $period, options: Period.allCases) { $0.rawValue }
+        AZFlowLayout(spacing: 8, rowSpacing: 6, alignment: .leading) {
+            Chip(title: "全店舗", selected: storeID == nil) { storeID = nil }
+            ForEach(choices) { store in
+                Chip(title: store.label(in: choices), selected: store.id == storeID) { storeID = store.id }
+            }
+        }
+    }
+
+    @ChartContentBuilder
+    private func recentMarks(points: [DayPrice], records: [RecordPoint], displayedDays: [Int: [Int]],
+                             selectedDay: Int?, position: @escaping (Int) -> Double) -> some ChartContent {
+        // 日ごとの底値をなめらかにつなぎ、同じ日の各価格を点で示す
+        if 1 < points.count {
+            ForEach(points) { point in
+                LineMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        ForEach(records) { point in
+            let label: Text = matchesComparison(point) ? Text("今日の価格の点")
+                : chartDateLabel(displayedDays[point.day] ?? [point.day])
+            let price = yen(point.price)
+            let value = point.purchased ? String(localized: "\(price)、買いました") : price
+            PointMark(x: .value("日付", position(point.day)), y: .value("税込支払額", point.number))
+                .symbol { recordSymbol(point, selected: selectedDay == point.day) }
+                .accessibilityLabel(label)
+                .accessibilityValue(value)
+        }
+    }
+
+    @ChartContentBuilder
+    private func calendarMarks(points: [DayPrice], selectedDay: Int?,
+                               position: @escaping (Int) -> Double) -> some ChartContent {
+        // 期間指定のグラフは、各日の価格を直線でつなぐ
+        if 1 < points.count {
+            ForEach(points) { point in
+                LineMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        ForEach(points) { point in
+            PointMark(x: .value("日付", position(point.id)), y: .value("税込支払額", point.number))
+                .foregroundStyle(Color.accentColor)
+                .symbolSize(selectedDay == point.id ? 85 : 31)
+                .accessibilityLabel(RecordDay.label(point.id))
+                .accessibilityValue(yen(point.price))
         }
     }
 
