@@ -8,6 +8,10 @@ import SwiftData
 
 @Model
 final class Product {
+    static let registrationLimit = 30
+    static var registrationLimitMessage: String { String(localized: "表示中の商品は\(registrationLimit)件までです") }
+    static var paidPlanNote: String { String(localized: "表示できる商品数を増やせる有料プランを検討中です") }
+
     @Attribute(.unique) var id: UUID
     var name: String
     // 旧商品やバックアップとの互換性のため、容量の保存欄を残す
@@ -103,6 +107,7 @@ final class Store {
 @Model
 final class PriceRecord {
     static let memoLimit = 100
+    static let retentionLimit = 100
 
     @Attribute(.unique) var id: UUID
     var productID: UUID
@@ -176,24 +181,43 @@ final class PriceRecord {
 
     // 旧記録に数量がある場合も、商品1点分の税込価格で比較する
     var comparablePrice: Decimal? { 0 < quantity ? taxInclusiveUnitPrice : nil }
-
-    static func removeExpired(in container: ModelContainer) throws {
-        guard let cutoff = RecordDay.twoYearsBefore(RecordDay.key(.now)) else { return }
-        // 対象レコードを配列に読み込まず、専用のコンテキストで一括削除する
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
-        try context.delete(model: PriceRecord.self, where: #Predicate { $0.day < cutoff })
-        let locationCutoff = StoreLocationHistory.expirationCutoff()
-        let expiredLocations = FetchDescriptor<PriceRecord>(predicate: #Predicate {
-            $0.storeLocationData != nil && $0.createdAt < locationCutoff && cutoff <= $0.day
-        })
-        // 価格の履歴は残し、保存から90日を過ぎた位置だけを取り除く
-        for record in try context.fetch(expiredLocations) { record.storeLocationData = nil }
-        try context.save()
-    }
 }
 
 extension ModelContext {
+    // タグや検索にかかわらず、アーカイブしていない商品を上限に数える
+    func hasActiveProductSlot() throws -> Bool {
+        let active = FetchDescriptor<Product>(predicate: #Predicate { !$0.archived })
+        return try fetchCount(active) < Product.registrationLimit
+    }
+
+    // 商品と紐づく価格記録を1回の保存で削除し、失敗したら両方を戻す
+    func deleteProduct(_ product: Product) throws {
+        let productID = product.id
+        let descriptor = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.productID == productID })
+        do {
+            for record in try fetch(descriptor) { delete(record) }
+            delete(product)
+            try save()
+        } catch {
+            rollback()
+            throw error
+        }
+    }
+
+    // 新規記録を残し、同じ商品の古い記録の削除を呼び出し側の保存に含める
+    func insertPriceRecord(_ record: PriceRecord) throws {
+        let productID = record.productID
+        let descriptor = FetchDescriptor<PriceRecord>(
+            predicate: #Predicate { $0.productID == productID },
+            sortBy: [SortDescriptor(\PriceRecord.day, order: .reverse),
+                     SortDescriptor(\PriceRecord.createdAt, order: .reverse)]
+        )
+        // 過去の日付で追加しても、いま保存する記録を含めて100件に収める
+        let existing = try fetch(descriptor)
+        for oldest in existing.dropFirst(PriceRecord.retentionLimit - 1) { delete(oldest) }
+        insert(record)
+    }
+
     // 記録の削除を保存できなければ、一覧と編集画面のどちらでも取り消す
     func deletePriceRecord(_ record: PriceRecord) throws {
         delete(record)
@@ -241,20 +265,24 @@ struct RecordDay {
         return Self.key(utc.date(byAdding: .day, value: days, to: date) ?? date, calendar: utc)
     }
 
-    // 保存期間は日数ではなく、暦の2年で判定する
-    static func twoYearsBefore(_ key: Int) -> Int? {
-        utc.date(byAdding: .year, value: -2, to: date(key, in: utc)).map { Self.key($0, calendar: utc) }
-    }
-
     /// 日付は原則 yyyy/m/d (曜) で表示する（例: 2026/11/12 (木)）
     static func label(_ key: Int) -> String {
         "\(key / 10_000)/\(key / 100 % 100)/\(key % 100) " + weekdayLabel(date(key))
     }
 
-    /// 曜日だけの表示（例: (木)）。日付選択の横にも添える
-    static func weekdayLabel(_ date: Date) -> String {
+    // Deferin の表示に揃え、西暦・月日・曜日を分ける
+    static func displayParts(_ date: Date) -> (year: String, monthDay: String, weekday: String) {
+        let parts = calendar.dateComponents([.year, .month, .day, .weekday], from: date)
+        return (String(parts.year ?? 1), "\(parts.month ?? 1)/\(parts.day ?? 1)", weekdayText(parts.weekday ?? 1))
+    }
+
+    private static func weekdayLabel(_ date: Date) -> String {
+        "(\(weekdayText(calendar.component(.weekday, from: date))))"
+    }
+
+    private static func weekdayText(_ weekday: Int) -> String {
         let symbols = ["日", "月", "火", "水", "木", "金", "土"]
-        return "(\(symbols[calendar.component(.weekday, from: date) - 1]))"
+        return symbols[weekday - 1]
     }
 }
 

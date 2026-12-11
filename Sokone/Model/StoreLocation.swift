@@ -57,7 +57,19 @@ enum StoreLocationHistory {
         try? context.save()
     }
 
-    static func expirationCutoff() -> Date {
+    // 保存日が古い座標だけを定期的に消し、価格記録は保持する
+    static func removeExpiredSamples(in container: ModelContainer) throws {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let cutoff = expirationCutoff()
+        let descriptor = FetchDescriptor<PriceRecord>(predicate: #Predicate {
+            $0.storeLocationData != nil && $0.createdAt < cutoff
+        })
+        for record in try context.fetch(descriptor) { record.storeLocationData = nil }
+        try context.save()
+    }
+
+    private static func expirationCutoff() -> Date {
         RecordDay.date(RecordDay.offset(RecordDay.key(.now), by: 1 - retentionDays))
     }
 }

@@ -17,10 +17,17 @@ struct PriceEditor<AdditionalContent: View>: View {
         let calculationVersion: Int
     }
 
+    private struct RecordComparison {
+        let draft: PriceHistoryChart.Comparison
+        let history: [PriceRecord]
+        let reference: PriceTrendReference
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
     @Query private var records: [PriceRecord]
@@ -34,6 +41,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var storeID: UUID
     @State private var date: Date
     @State private var showingCalendar = false
+    @State private var selectedChartDays: [Int] = []
     @State private var input: PriceInput
     @State private var error: String?
     @State private var confirmingRecordDeletion = false
@@ -121,6 +129,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
     private var isEstimate: Bool { record == nil && !recordsPurchase }
 
+    private var colors: PricePanelPalette { PricePanelPalette(colorScheme: colorScheme) }
+
     private var recordRowInsets: EdgeInsets? {
         // 新しい記録と記録の編集では、標準の行高を保ちながら上下の余白を減らす
         isEstimate ? nil : EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
@@ -161,7 +171,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private var form: some View {
-        ScrollViewReader { scroll in
+        let comparison = isEstimate ? nil : recordComparison
+        return ScrollViewReader { scroll in
             Form {
                 if isEstimate {
                     estimateSection
@@ -192,16 +203,33 @@ struct PriceEditor<AdditionalContent: View>: View {
                         }
                         datePicker
                             .listRowInsets(recordRowInsets)
+                            .listRowSeparator(.hidden, edges: .bottom)
                         VStack(spacing: 2) {
                             priceInputField
-                            recordPriceComparison
+                                // 空色は入力する価格欄に敷き、比較グラフの白地は保つ
+                                .padding(.horizontal, 10)
+                                .background(colors.priceBackground, in: RoundedRectangle(cornerRadius: 12))
+                            if let comparison {
+                                purchaseStatusRow(verdict: comparison.reference.verdict(for: comparison.draft.price))
+                                if !comparison.reference.chartRecords.isEmpty {
+                                    RecentPriceChart(records: comparison.reference.chartRecords,
+                                                     buyTimeCeiling: comparison.reference.buyTimeCeiling,
+                                                     comparison: comparison.draft) { selectedChartDays = $0 }
+                                }
+                            }
                         }
                         .listRowInsets(recordRowInsets)
-                        // 買ったときだけオンにする。新しい記録では初期値をオフにする
-                        Toggle("買いました", isOn: $wasPurchased)
-                            .listRowInsets(recordRowInsets)
+                        // 色付きの入力欄に接する区切り線は、隣接行の側からも外す
+                        .listRowSeparator(.hidden)
+                        if let comparison, !comparison.reference.chartRecords.isEmpty {
+                            // 入力中のフォームを保ったまま、選んだ日付の詳細を確認できるようにする
+                            ChartDayDetails(days: selectedChartDays, records: comparison.history, stores: stores,
+                                            comparison: comparison.draft) { _, label in label }
+                                .listRowInsets(recordRowInsets)
+                        }
                         memoField
-                            .listRowInsets(recordRowInsets)
+                            // パネル下端には、店舗などのフォーム行と同じ標準の余白を使う
+                            .listRowSeparator(.hidden, edges: .top)
                     }
                     storePicker(scroll)
                     if hasPrice, case .failure(let calculationError) = preview {
@@ -233,6 +261,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                 }
             }
             .onChange(of: hasPrice) { if hasPrice { didSave = false } }
+            .onChange(of: comparison?.draft.day) { selectedChartDays = [] }
             .scrollDismissesKeyboard(.interactively)
         }
         .sensoryFeedback(.success, trigger: celebration)
@@ -244,45 +273,53 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private var memoField: some View {
-        // 新規・編集とも価格記録ごとにメモを入力する
-        MemoField(text: $memo, limit: PriceRecord.memoLimit, minHeight: 60)
+        // 記録メモは入力した行数に合わせて広げる
+        MemoField(text: $memo, limit: PriceRecord.memoLimit, expandsWithText: true,
+                  backgroundColor: Color(uiColor: .tertiarySystemFill))
     }
 
     private var datePicker: some View {
-        // 日付選択のボタンには曜日が出ないため、横に曜日を添える
         let dateLocale = RecordDay.gregorianLocale(locale)
-        let format = Date.FormatStyle(date: .numeric, time: .omitted, locale: dateLocale,
-                                      calendar: RecordDay.calendar, timeZone: RecordDay.calendar.timeZone)
-        let dateLabel = date.formatted(format)
-        return HStack {
-            Text("日付")
-            Spacer(minLength: 8)
-            Button {
-                showingCalendar = true
-            } label: {
-                Text(verbatim: dateLabel)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("日付")
-            .accessibilityValue(dateLabel)
-            .popover(isPresented: $showingCalendar) {
-                ScrollView {
-                    RecordDateCalendar(date: date, locale: dateLocale) { selected in
-                        date = selected
-                        showingCalendar = false
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(12)
+        let dateText = RecordDateText(date: date, monthDayFont: .title3, secondaryFont: .footnote,
+                                      monthDayColor: .accentColor)
+        // 日付の書式は記録一覧と揃え、編集欄には矢印を添える
+        let value = HStack(alignment: .firstTextBaseline, spacing: 5) {
+            dateText
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }
+        return Button {
+            showingCalendar = true
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("日付").fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    value.fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(idealWidth: 350, idealHeight: 390)
-                // 高さが限られる横向きではシートに切り替える
-                .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
-                .presentationDetents([.height(410), .large])
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("日付")
+                    value.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            Text(RecordDay.weekdayLabel(date)).foregroundStyle(.secondary).accessibilityHidden(true)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("日付")
+        .accessibilityValue(dateText.plainText)
+        .popover(isPresented: $showingCalendar) {
+            ScrollView {
+                RecordDateCalendar(date: date, locale: dateLocale) { selected in
+                    date = selected
+                    showingCalendar = false
+                }
+                .frame(maxWidth: .infinity)
+                .padding(12)
+            }
+            .frame(idealWidth: 350, idealHeight: 390)
+            // 高さが限られる横向きではシートに切り替える
+            .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
+            .presentationDetents([.height(410), .large])
         }
     }
 
@@ -328,28 +365,57 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    @ViewBuilder
-    private var recordPriceComparison: some View {
+    private var recordComparison: RecordComparison? {
         // 選んだ日付までの履歴を使い、編集時はその記録自体を比較から外す
-        if let value = try? preview.get() {
-            let price = value.taxInclusiveUnitPrice
-            let history = records.filter { $0.productID == productID && $0.id != record?.id }
-            let reference = PriceTrendReference(history, through: RecordDay.key(date))
-            if !reference.chartRecords.isEmpty {
-                if let verdict = reference.verdict(for: price) {
-                    let display = priceVerdict(verdict)
-                    HStack(spacing: 3) {
-                        Image(systemName: "circle.fill").font(.caption2).foregroundStyle(display.color)
-                            .accessibilityHidden(true)
-                        Text(display.title)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity, alignment: .center)
+        guard hasPrice, let value = try? preview.get() else { return nil }
+        let history = records.filter { $0.productID == productID && $0.id != record?.id }
+        let day = RecordDay.key(date)
+        return RecordComparison(draft: .init(day: day, price: value.taxInclusiveUnitPrice, wasPurchased: wasPurchased),
+                                history: history,
+                                reference: PriceTrendReference(history, through: day))
+    }
+
+    private func purchaseStatusRow(verdict: PriceTrendReference.Verdict?) -> some View {
+        HStack(spacing: 8) {
+            if let verdict {
+                let display = priceVerdict(verdict)
+                let isBuyTime = verdict == .buyTime
+                HStack(spacing: 3) {
+                    Image(systemName: "circle.fill").font(.caption2)
+                        .foregroundStyle(display.color)
+                        .accessibilityHidden(true)
+                    Text(display.title)
+                        .foregroundStyle(isBuyTime ? colors.buyTimeText : .primary)
+                        .oneLineName()
                 }
-                PriceHistoryChart(records: reference.chartRecords, stores: [], showsRecentDays: true,
-                                  buyTimeCeiling: reference.buyTimeCeiling, comparisonPrice: price)
-                    .padding(.top, 4)
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(isBuyTime ? colors.buyTimeBackground : .clear, in: Capsule())
             }
+            Spacer(minLength: 0)
+            Button {
+                wasPurchased.toggle()
+            } label: {
+                // カプセル自体は小さくし、操作できる高さは44pt確保する
+                Label {
+                    wasPurchased ? Text("買いました") : Text("記録だけ")
+                } icon: {
+                    Image(systemName: wasPurchased ? "checkmark.circle.fill" : "circle")
+                }
+                    .font(.footnote.weight(.semibold))
+                    .oneLineName()
+                    .foregroundStyle(wasPurchased ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(wasPurchased ? colors.priceBackground : .clear, in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color.secondary.opacity(0.3)) }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(wasPurchased ? Text("買いました") : Text("記録だけ"))
+            .accessibilityValue(wasPurchased ? Text("オン") : Text("オフ"))
         }
     }
 
@@ -357,7 +423,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         // 価格の判定に応じて短い文言と色を表示する
         switch verdict {
         case .bottom: return ("底値だよ", .blue)
-        case .buyTime: return ("買いどき", .green)
+        case .buyTime: return ("買いどき", colors.buyTimeText)
         case .expensive: return ("高いよ", .orange)
         }
     }
@@ -540,7 +606,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             } else {
                 savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                               listPrice: product.listPrice, input: input, result: result)
-                context.insert(savedRecord)
+                try context.insertPriceRecord(savedRecord)
                 product.lastSelectedStoreID = selectedStoreID
             }
             // 自動計算の入力設定は、価格記録と一緒に店舗へ保存する

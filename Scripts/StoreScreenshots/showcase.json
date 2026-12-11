@@ -1,17 +1,17 @@
 {
   "scenes": [
     {
-      "source": "01Catalog", "file": "01Catalog", "slug": "products", "tone": "#365f9d",
+      "source": "01Catalog", "file": "01Catalog", "slug": "products", "tone": "#365f9d", "lightColor": "#ffc94d",
       "ja": {"tab": "主画面", "title": "いつもの価格を<wbr>ひと目で", "text": "よく買う商品をタグで絞って、<wbr>直近の買い値を確認"},
       "en": {"tab": "Product list", "title": "Your usual prices at a glance", "text": "Filter the products you buy often by tag and check their latest recorded prices."}
     },
     {
-      "source": "02CoffeePriceHistory", "file": "02PriceHistory", "slug": "history", "tone": "#1f6e8c",
+      "source": "02CoffeePriceHistory", "file": "02PriceHistory", "slug": "history", "tone": "#1f6e8c", "lightColor": "#62c9ff",
       "ja": {"tab": "価格の推移", "title": "値動きが<wbr>見える", "text": "買わなかった日の価格も。<wbr>値動きと買いどきをグラフで確認"},
       "en": {"tab": "Price history", "title": "See how prices change", "text": "See the prices you checked and paid, and spot the good-price range on the chart."}
     },
     {
-      "source": "03NewRecordBuyTime", "file": "03BuyTime", "slug": "buy-time", "tone": "#246e55",
+      "source": "03NewRecordBuyTime", "file": "03BuyTime", "slug": "buy-time", "tone": "#246e55", "lightColor": "#63dba3",
       "ja": {"tab": "新しい記録", "title": "今日は<wbr>買いどき？", "text": "店頭の税込価格を入力。<wbr>青い横線で自分の買い物履歴と比較"},
       "en": {"tab": "New record", "title": "Is today a good time to buy?", "text": "Enter the tax-inclusive price. The blue line shows how it compares with your past prices."}
     }

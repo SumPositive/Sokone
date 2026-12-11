@@ -7,7 +7,7 @@ struct Copy: Decodable {
 }
 
 struct Scene: Decodable {
-    let source, file, tone: String
+    let source, file, tone, lightColor: String
     let ja: Copy
 }
 
@@ -38,7 +38,7 @@ let configurationFile = URL(fileURLWithPath: #filePath).deletingLastPathComponen
 let showcase = try JSONDecoder().decode(Showcase.self, from: Data(contentsOf: configurationFile))
 let source = URL(fileURLWithPath: option("--src") ?? "fastlane/screenshots").appendingPathComponent("ja")
 let output = URL(fileURLWithPath: option("--out") ?? "fastlane/screenshots_store").appendingPathComponent("ja")
-let theme = option("--theme") ?? "dark"
+let theme = option("--theme") ?? "light"
 guard ["dark", "light"].contains(theme) else { fail("背景は dark または light を指定してください") }
 
 // 外付けディスクの画像も WebKit で読み込めるよう、一時フォルダに集める
@@ -95,8 +95,6 @@ func prepareImages(for scene: Scene, on device: Device) -> String {
 
 func page(for scene: Scene, on device: Device) -> String {
     let view = prepareImages(for: scene, on: device)
-    let base = theme == "dark" ? "#10192a" : "#ffffff"
-    let ink = theme == "dark" ? "#fefeff" : "#14233a"
     let scale = Double(device.width) / 1320
     // 横幅の広い機種でも見出しが下の画面写真に食い込まないようにする
     let textScale = min(scale, device.height < 2300 ? 0.98 : 1.20)
@@ -108,10 +106,11 @@ func page(for scene: Scene, on device: Device) -> String {
     html, body { width: \(device.width)px; height: \(device.height)px; overflow: hidden; }
     body {
       --tone: \(scene.tone);
+      --light-color: \(scene.lightColor);
       isolation: isolate; position: relative; -webkit-text-size-adjust: 100%;
-      font-family: -apple-system, "Hiragino Sans", sans-serif; color: \(ink);
-      background: linear-gradient(180deg, color-mix(in srgb, var(--tone) 12%, \(base)),
-        color-mix(in srgb, var(--tone) 24%, \(base)) 50%, color-mix(in srgb, var(--tone) 62%, \(base)));
+      font-family: -apple-system, "Hiragino Sans", sans-serif; color: #fefeff;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--tone) 12%, #10192a),
+        color-mix(in srgb, var(--tone) 24%, #10192a) 50%, color-mix(in srgb, var(--tone) 62%, #10192a));
     }
     .grid { position: absolute; z-index: -1; inset: 41% 0 0; opacity: .36;
       background: repeating-linear-gradient(0deg, transparent 0 159px, #88b2ce66 159px 161px); }
@@ -134,7 +133,35 @@ func page(for scene: Scene, on device: Device) -> String {
       border-radius: \(Int(94 * scale))px; }
     .panel { width: \(device.panelWidth)px; border-radius: \(Int(52 * scale))px; transform: rotate(\(tilt)deg); }
     .panel + .panel { width: \(Int(Double(device.panelWidth) * 0.90))px; transform: rotate(\(-tilt)deg); }
-    </style><body>
+
+    /* 明るい版は場面ごとに色を変え、グラフの点と目盛を背景に薄く添える */
+    body.light {
+      color: #17253a;
+      background:
+        radial-gradient(ellipse 45% 31% at 97% 16%, #ffffffb3, transparent 100%),
+        linear-gradient(164deg, color-mix(in srgb, var(--light-color) 24%, white),
+          color-mix(in srgb, var(--light-color) 48%, white) 58%,
+          color-mix(in srgb, var(--light-color) 75%, white));
+    }
+    .light .grid { inset: 34% 0 0; opacity: 0.55;
+      background: repeating-linear-gradient(0deg, transparent 0 145px, #ffffffad 145px 148px); }
+    .light .band {
+      background: linear-gradient(#ffffff20, #ffffff45);
+      border-top: 3px solid #ffffffc9;
+    }
+    .light .band::before, .light .band::after {
+      content: ""; position: absolute; top: -15px; width: 28px; aspect-ratio: 1;
+      border-radius: 50%; background: var(--light-color); border: 4px solid #fffdfa;
+    }
+    .light .band::before { left: 4%; }
+    .light .band::after { right: 4%; }
+    .light .tab {
+      color: var(--tone); background: #ffffffd9;
+      box-shadow: 0 5px 18px #17253a18;
+    }
+    .light .screen, .light .panel { box-shadow: 0 0 0 2px #ffffffc9, 0 26px 60px #17253a32; }
+    .light .screen { border-color: #fffdfa; }
+    </style><body class="\(theme)">
     <div class="grid"></div><div class="band"></div>
     <div class="text"><span class="tab">\(scene.ja.tab)</span><h1>\(scene.ja.title)</h1><p>\(scene.ja.text)</p></div>
     <main>\(view)</main>

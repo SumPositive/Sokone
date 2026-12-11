@@ -52,10 +52,10 @@ private struct CatalogTagPanel: View {
     let onSelect: (TagFilter) -> Void
 
     @AppStorage("catalogTagPanelRows") private var preferredRows = 3
-    @State private var rowHeight: CGFloat = 44
+    @State private var rowHeight = CompactCatalogSpacing.minimumHeight
     @State private var contentHeight: CGFloat = 0
     @GestureState private var dragOffset: CGFloat = 0
-    private let rowSpacing: CGFloat = 4
+    private let rowSpacing = CompactCatalogSpacing.vertical
 
     private var rowPitch: CGFloat { rowHeight + rowSpacing }
     private var maximumHeight: CGFloat { max(rowHeight, contentHeight) }
@@ -68,10 +68,10 @@ private struct CatalogTagPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             ScrollView(.vertical) {
                 // 折り返しでも「すべて」が先頭、「タグなし」が末尾になる順で並べる
-                AZFlowLayout(spacing: 8, rowSpacing: rowSpacing, alignment: .leading) {
+                AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: rowSpacing, alignment: .leading) {
                     chip("すべて", filter: .all, muted: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = max(1, $0) }
                     ForEach(tags, id: \.self) { tag in
@@ -97,7 +97,8 @@ private struct CatalogTagPanel: View {
         Capsule()
             .fill(Color(uiColor: .tertiaryLabel))
             .frame(width: 44, height: 5)
-            .frame(maxWidth: .infinity, minHeight: 24)
+            // 横幅いっぱいのドラッグ領域を使いながら、上下の余白を少し詰める
+            .frame(maxWidth: .infinity, minHeight: 22)
             .contentShape(Rectangle())
             // ハンドルの位置が変わっても、画面上の指の移動量を使う
             .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
@@ -128,7 +129,8 @@ private struct CatalogTagPanel: View {
     }
 
     private func chip(_ title: String, filter: TagFilter, muted: Bool = false) -> some View {
-        CatalogCapsule(title: title, selected: selection == filter, muted: muted) { onSelect(filter) }
+        CatalogCapsule(title: title, selected: selection == filter, muted: muted,
+                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon) { onSelect(filter) }
     }
 }
 
@@ -167,6 +169,7 @@ struct CatalogHome: View {
     }
 
     @Environment(\.modelContext) private var context
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \ProductTag.name) private var registeredTags: [ProductTag]
     @Query(sort: \Store.name) private var stores: [Store]
@@ -186,6 +189,7 @@ struct CatalogHome: View {
     @State private var showingTagManagement = false
     @State private var showingTagHelp = false
     @State private var showingProductHelp = false
+    @State private var showingProductLimit = false
 
     private var activeProducts: [Product] { products.filter { !$0.archived } }
 
@@ -256,6 +260,7 @@ struct CatalogHome: View {
                     searchFocused = false
                 }
                 .listRowInsets(compactRowInsets)
+                .listRowBackground(tagPanelColor)
             } header: {
                 HStack(spacing: 7) {
                     panelHeading("タグ")
@@ -323,6 +328,11 @@ struct CatalogHome: View {
         .onChange(of: tags.map(searchKey)) { _, keys in
             if case .tag(let key) = tagFilter, !keys.contains(key) { tagFilter = .all }
         }
+        .alert("商品登録の上限", isPresented: $showingProductLimit) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("\(Product.registrationLimitMessage)\n表示中の商品をアーカイブすると、新しい商品を追加できます。\n\n\(Product.paidPlanNote)")
+        }
         .sheet(isPresented: $showingTagManagement) {
             TagManagementSheet(draftNames: .constant([]), onEdit: updateTagFilter)
         }
@@ -366,10 +376,18 @@ struct CatalogHome: View {
 
     private func productControls(showsPriceHeader: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            CatalogSearchBar(text: $search, focused: $searchFocused,
-                             searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
-                             canAdd: newProductName != nil, onAdd: addProduct)
-            sortControls
+            VStack(alignment: .leading, spacing: 4) {
+                CatalogSearchBar(text: $search, focused: $searchFocused,
+                                 searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
+                                 canAdd: newProductName != nil, onAdd: addProduct)
+                sortControls
+            }
+            .background {
+                // 背景だけを検索とソートの周囲に広げ、行の高さや余白は変えない
+                RoundedRectangle(cornerRadius: 12).fill(productControlsColor)
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -2)
+            }
             if showsPriceHeader {
                 Text("直近の買い値")
                     .font(.caption)
@@ -377,6 +395,15 @@ struct CatalogHome: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
+    }
+
+    // ダークモードでは同じ色味を暗い面に使い、文字のコントラストを保つ
+    private var tagPanelColor: Color {
+        colorScheme == .dark ? Color(red: 0.20, green: 0.17, blue: 0.10) : Color(red: 1, green: 0.96, blue: 0.80)
+    }
+
+    private var productControlsColor: Color {
+        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.25) : Color(red: 0.92, green: 0.97, blue: 1)
     }
 
     private func updateTagFilter(_ edit: ProductTagEdit) {
@@ -583,6 +610,16 @@ struct CatalogHome: View {
     private func addProduct() {
         guard let name = newProductName else { return }
         searchFocused = false
+        // 上限に達しても追加ボタンは押せるようにして、理由と有料プランの検討状況を伝える
+        do {
+            guard try context.hasActiveProductSlot() else {
+                showingProductLimit = true
+                return
+            }
+        } catch {
+            editorRequest = CatalogEditRequest(name: name)
+            return
+        }
         let product = Product(name: name)
         product.tags = tagsForNewProduct
         if context.saveNew(product) {
@@ -650,6 +687,8 @@ struct ProductEditor: View {
     @State private var showingArchiveHelp = false
     @State private var showingTagHelp = false
     @State private var showingTagManagement = false
+    @State private var confirmingProductDeletion = false
+    @State private var showingRestoreLimit = false
     @State private var error: String?
 
     init(product: Product? = nil, name: String = "", initialTags: [String] = [],
@@ -700,10 +739,10 @@ struct ProductEditor: View {
         .sheet(isPresented: $showingArchiveHelp) {
             HelpTextSheet(text: """
                 **アーカイブとは**
-                しばらく買わない商品を通常の商品欄から外します。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
+                しばらく買わない商品を通常の商品欄から外し、表示中の枠を空けられます。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
 
                 **検索候補に戻すには**
-                「アーカイブ（非表示）」から商品を開き、「アーカイブ（非表示にする）」をオフにして保存してください。
+                「アーカイブ（非表示）」から商品を開き、「アーカイブ（非表示にする）」をオフにして保存してください。上限に達している場合は、表示中の別の商品を先にアーカイブしてください。
                 """)
         }
         .sheet(isPresented: $showingTagManagement) {
@@ -755,7 +794,7 @@ struct ProductEditor: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel("アーカイブのヘルプ")
                         Spacer(minLength: 0)
-                        Toggle(Self.archiveTitle, isOn: $archived)
+                        Toggle(Self.archiveTitle, isOn: archiveSelection)
                             .labelsHidden()
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -767,6 +806,29 @@ struct ProductEditor: View {
                 }
             }
             if let error { Section { Text(error).foregroundStyle(.red) } }
+            if product?.archived == true, archived {
+                // 保存済みのアーカイブがオンのときだけ削除できる
+                Section {
+                    Button("この商品を削除する", role: .destructive) {
+                        confirmingProductDeletion = true
+                    }
+                    .foregroundStyle(.red)
+                }
+            }
+        }
+        .confirmationDialog("この商品を削除しますか？", isPresented: $confirmingProductDeletion,
+                            titleVisibility: .visible) {
+            Button("削除する", role: .destructive, action: deleteProduct)
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            if let product {
+                Text("「\(product.name)」と、その商品のすべての価格記録が削除されます。この操作は取り消せません。")
+            }
+        }
+        .alert("アーカイブを解除できません", isPresented: $showingRestoreLimit) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("\(Product.registrationLimitMessage)。解除するには、表示中の別の商品を先にアーカイブしてください。\n\n整理したい場合は、アーカイブ済みの商品を削除できます。削除すると、その商品の価格記録も消えます。")
         }
         .modifier(EditorNavigation(title: product == nil ? "商品を追加" : "商品を編集",
                                    hasChanges: hasChanges, showsCloseButton: onOpenPriceHistory == nil,
@@ -792,10 +854,11 @@ struct ProductEditor: View {
             }
             if !visibleTags.isEmpty {
                 // 同じ位置のカプセルで選択と解除を切り替える
-                AZFlowLayout(spacing: 8, rowSpacing: 8, alignment: .leading, packToFill: true) {
+                AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: CompactCatalogSpacing.vertical,
+                             alignment: .leading, packToFill: true) {
                     ForEach(visibleTags, id: \.self) { tag in
                         let key = searchKey(tag)
-                        CatalogCapsule(title: tag, selected: selected.contains(key)) {
+                        CatalogCapsule(title: tag, selected: selected.contains(key), minHeight: CompactCatalogSpacing.minimumHeight) {
                             if selected.contains(key) {
                                 tags.removeAll { searchKey($0) == key }
                             } else {
@@ -821,6 +884,34 @@ struct ProductEditor: View {
         }
     }
 
+    private var archiveSelection: Binding<Bool> {
+        Binding(get: { archived }, set: { newValue in
+            // 解除を試みた時点で空き枠を確認し、上限ではオンのまま案内する
+            if !newValue, product?.archived == true {
+                do {
+                    guard try context.hasActiveProductSlot() else {
+                        showingRestoreLimit = true
+                        return
+                    }
+                } catch {
+                    self.error = "表示中の商品数を確認できませんでした"
+                    return
+                }
+            }
+            archived = newValue
+        })
+    }
+
+    private func deleteProduct() {
+        guard let product, product.archived, archived else { return }
+        do {
+            try context.deleteProduct(product)
+            dismiss()
+        } catch {
+            self.error = "商品を削除できませんでした"
+        }
+    }
+
     private func save() {
         // 商品編集の保存では、登録済みの容量や定価を上書きしない
         let item = product ?? Product(name: clean(name))
@@ -828,6 +919,16 @@ struct ProductEditor: View {
         let registeredKeys = Set(registeredTags.map(\.key))
         let namesToKeep = catalogTags([], including: item.tags + tags + newTagNames)
         do {
+            // 新規登録とアーカイブ解除のときだけ、保存直前にも空き枠を確認する
+            if !archived, product == nil || product?.archived == true, try !context.hasActiveProductSlot() {
+                if product == nil {
+                    error = Product.registrationLimitMessage + "\n" + Product.paidPlanNote
+                } else {
+                    archived = true
+                    showingRestoreLimit = true
+                }
+                return
+            }
             if !newTagNames.isEmpty {
                 // 入力中にタグ一覧が変わった場合に備え、保存時にも上限を確認する
                 let existing = try ProductTagLimit.savedKeys(in: context)
@@ -1354,12 +1455,13 @@ private struct BackupImportRow: View {
     }
 
     private enum ImportError: LocalizedError {
-        case notBackup, newerVersion
+        case notBackup, newerVersion, productLimit
 
         var errorDescription: String? {
             switch self {
             case .notBackup: "底値メモのバックアップではありません"
             case .newerVersion: "新しいバージョンの底値メモで書き出したファイルです\n\nアプリを更新してから読み込んでください"
+            case .productLimit: Product.registrationLimitMessage
             }
         }
     }
@@ -1421,6 +1523,14 @@ private struct BackupImportRow: View {
 
         let products = Dictionary(try modelContext.fetch(FetchDescriptor<Product>()).map { ($0.id, $0) },
                                   uniquingKeysWith: { first, _ in first })
+        // 既存商品のアーカイブ状態が変わる場合も含め、取り込み後の表示中の商品数を確認する
+        var archiveStates = products.mapValues(\.archived)
+        let activeCount = archiveStates.values.lazy.filter { !$0 }.count
+        for item in backup.products { archiveStates[item.id] = item.archived }
+        let importedActiveCount = archiveStates.values.lazy.filter { !$0 }.count
+        guard importedActiveCount <= max(activeCount, Product.registrationLimit) else {
+            throw ImportError.productLimit
+        }
         for item in backup.products {
             if let product = products[item.id] {
                 item.apply(to: product)

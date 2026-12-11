@@ -40,10 +40,18 @@ struct PriceKeypadField: View {
         }
         return Button(action: openSheet) {
             LabeledContent(title) {
-                (amount.map(decimalText) ?? Text("入力 円"))
-                    .font(amount == nil ? .body : amountFont)
-                    .monospacedDigit()
-                    .foregroundStyle(amount == nil ? Color.secondary : Color.accentColor)
+                if let amount {
+                    decimalText(amount)
+                        .font(amountFont)
+                        .monospacedDigit()
+                        .foregroundStyle(Color.accentColor)
+                } else {
+                    // 金額が空のときは、編集できることが伝わるアイコンと案内を出す
+                    Label("金額を入れる", systemImage: "square.and.pencil")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .oneLineName()
+                }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())

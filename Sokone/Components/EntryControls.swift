@@ -5,10 +5,55 @@
 
 import SwiftUI
 
+// 価格の推移と記録フォームで、価格欄と買いどきの色を揃える
+struct PricePanelPalette {
+    let colorScheme: ColorScheme
+
+    var priceBackground: Color {
+        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.25) : Color(red: 0.92, green: 0.97, blue: 1)
+    }
+
+    var buyTimeBackground: Color {
+        colorScheme == .dark ? Color(red: 0.12, green: 0.26, blue: 0.21) : Color(red: 0.87, green: 0.97, blue: 0.93)
+    }
+
+    var buyTimeText: Color {
+        colorScheme == .dark ? Color(red: 0.54, green: 0.88, blue: 0.71) : Color(red: 0.07, green: 0.38, blue: 0.25)
+    }
+
+    var chartBackground: Color {
+        colorScheme == .dark ? Color(uiColor: .secondarySystemGroupedBackground) : .white
+    }
+}
+
 extension View {
     /// 店名・商品名は折り返さず省略もせず、1行に収まるまで文字を縮める
     func oneLineName() -> some View {
         lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
+    }
+}
+
+// 記録フォームと記録一覧で、月日を強調する日付表示を共通化する
+struct RecordDateText: View {
+    let date: Date
+    var monthDayFont: Font = .caption
+    var secondaryFont: Font = .caption
+    var monthDayColor: Color = .primary
+
+    var plainText: String {
+        let parts = RecordDay.displayParts(date)
+        return "\(parts.year) \(parts.monthDay) \(parts.weekday)"
+    }
+
+    var body: some View {
+        let parts = RecordDay.displayParts(date)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(verbatim: parts.year).font(secondaryFont).foregroundStyle(.secondary)
+            Text(verbatim: parts.monthDay).font(monthDayFont.bold()).foregroundStyle(monthDayColor).oneLineName()
+            Text(verbatim: parts.weekday).font(secondaryFont).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(plainText)
     }
 }
 
@@ -151,30 +196,41 @@ func yenText(_ value: Int) -> Text { yenText(Decimal(value)) }
 struct MemoField: View {
     @Binding var text: String
     let limit: Int
-    var minHeight: CGFloat = 80
+    var expandsWithText = false
+    var backgroundColor = Color(uiColor: .secondarySystemFill)
 
     var body: some View {
-        // 複数行と日本語入力に対応するエディタを使い、空欄の案内はタップを受け取らないようにする
-        TextEditor(text: $text)
-            .scrollContentBackground(.hidden)
-            .frame(minHeight: minHeight)
-            .accessibilityLabel("メモ")
-            .overlay(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text("メモ").foregroundStyle(.secondary)
-                        .padding(.leading, 5)
-                        .padding(.top, 8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        Group {
+            if expandsWithText {
+                // 空欄は1行にし、折り返しと改行で入力欄を伸ばす
+                TextField("メモ", text: $text, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 4)
+            } else {
+                TextEditor(text: $text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 80)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text("メモ").foregroundStyle(.secondary)
+                                .padding(.leading, 5)
+                                .padding(.top, 8)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-            .onChange(of: text) { _, value in
-                // 改行や絵文字を含め、Swiftの文字単位で上限まで保持する
-                if limit < value.count { text = String(value.prefix(limit)) }
-            }
+        }
+        .accessibilityLabel("メモ")
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(backgroundColor, in: RoundedRectangle(cornerRadius: 10))
+        .onChange(of: text) { _, value in
+            // 改行や絵文字を含め、Swiftの文字単位で上限まで保持する
+            if limit < value.count { text = String(value.prefix(limit)) }
+        }
     }
 }
 

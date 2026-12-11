@@ -5,7 +5,7 @@ import SwiftUI
 @main
 struct SokoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("lastPriceRecordCleanup") private var lastPriceRecordCleanup = 0.0
+    @AppStorage("lastPriceRecordCleanup") private var lastLocationCleanup = 0.0
     private let logger = Logger(subsystem: "com.azukid.sokone", category: "PriceRecords")
     private let cleanupInterval: TimeInterval = 7 * 24 * 60 * 60
     // 撮影時だけサンプルデータを使い、OSの許可ダイアログを出さない
@@ -44,7 +44,7 @@ struct SokoneApp: App {
                     .environment(\.locale, Locale(identifier: "ja_JP"))
                     .environment(\.calendar, RecordDay.calendar)
                     .task(id: scenePhase) {
-                        if scenePhase == .active { await removeExpiredRecordsIfDue(in: container) }
+                        if scenePhase == .active { await removeExpiredLocationsIfDue(in: container) }
                     }
             case .failure:
                 ContentUnavailableView("記録を開けません", systemImage: "externaldrive.badge.exclamationmark",
@@ -54,20 +54,20 @@ struct SokoneApp: App {
     }
 
     @MainActor
-    private func removeExpiredRecordsIfDue(in container: ModelContainer) async {
-        guard lastPriceRecordCleanup + cleanupInterval <= Date.now.timeIntervalSince1970 else { return }
+    private func removeExpiredLocationsIfDue(in container: ModelContainer) async {
+        guard lastLocationCleanup + cleanupInterval <= Date.now.timeIntervalSince1970 else { return }
         // 初回表示を優先し、すぐに画面を離れた場合は次の機会に見送る
         do { try await Task.sleep(for: .seconds(5)) } catch { return }
         let now = Date.now.timeIntervalSince1970
-        guard !Task.isCancelled, lastPriceRecordCleanup + cleanupInterval <= now else { return }
-        lastPriceRecordCleanup = now
+        guard !Task.isCancelled, lastLocationCleanup + cleanupInterval <= now else { return }
+        lastLocationCleanup = now
 
-        // 画面から完了を待たず、削除を低優先度のまま進める
+        // 画面から完了を待たず、古い位置情報だけを低優先度で整理する
         Task.detached(priority: .background) { [logger] in
             do {
-                try PriceRecord.removeExpired(in: container)
+                try StoreLocationHistory.removeExpiredSamples(in: container)
             } catch {
-                logger.error("期限切れの価格記録を削除できませんでした: \(error.localizedDescription, privacy: .private)")
+                logger.error("古い位置情報を削除できませんでした: \(error.localizedDescription, privacy: .private)")
             }
         }
     }

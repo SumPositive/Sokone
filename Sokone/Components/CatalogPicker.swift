@@ -85,40 +85,43 @@ struct CatalogPicker<Editor: View>: View {
     }
     private var keyword: String { searchKey(search) }
     private var canAdd: Bool { !keyword.isEmpty && !available.contains { searchKey($0.name) == keyword } }
-    // タグのタップ領域を保ち、編集用の店舗パネルではタグの行間を詰める
-    private var candidateRowSpacing: CGFloat { compact ? 2 : 8 }
-    // 詰めた表示ではカプセルのタップ範囲の高さも少し抑え、行の間を狭くする
-    private var capsuleMinHeight: CGFloat { compact ? 36 : 44 }
+    // 記録フォームの店舗一覧は、商品タグと同じ間隔で並べる
+    private var candidateSpacing: CGFloat { compact ? CompactCatalogSpacing.horizontal : 8 }
+    private var candidateRowSpacing: CGFloat { compact ? CompactCatalogSpacing.vertical : 8 }
+    private var capsuleMinHeight: CGFloat { compact ? CompactCatalogSpacing.minimumHeight : 44 }
 
     var body: some View {
         let available = available
         let visible = available.filter { choice in
             keyword.isEmpty || searchKey(choice.name).contains(keyword) || searchKey(choice.detail).contains(keyword)
         }
-        Section {
-            VStack(alignment: .leading, spacing: compact ? 2 : 4) {
-                // 見出しを行の丸角から内側に置き、両端の文字が欠けないようにする
-                heading
-                    .padding(.horizontal, 16)
-                VStack(alignment: .leading, spacing: compact ? 4 : 10) {
-                    searchBar
-                    candidates(visible, in: available)
-                    // 初期選択の理由を候補の下に短く表示する
-                    if let selectionNote {
-                        Label(selectionNote, systemImage: "location")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        Group {
+            if compact {
+                // 商品編集のタグ欄と同じフォーム行にして、区切り線と内側の余白を揃える
+                Section {
+                    searchBar.id(title)
+                    candidateContent(visible, in: available)
+                } header: {
+                    heading
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, compact ? 6 : 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // フォームのカードと同じ背景色を使い、ダークモードでもパネルを見分けられるようにする
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            } else {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        heading.padding(.horizontal, 16)
+                        VStack(alignment: .leading, spacing: 10) {
+                            searchBar
+                            if !visible.isEmpty { Divider() }
+                            candidateContent(visible, in: available)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .id(title)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
             }
-            .id(title)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
         }
         .sheet(item: $destination, onDismiss: finishAdding) { screen in
             switch screen {
@@ -170,7 +173,7 @@ struct CatalogPicker<Editor: View>: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("\(title)を編集")
         }
-        .frame(minHeight: 34)
+        .frame(minHeight: compact ? nil : 34)
     }
 
     private var searchBar: some View {
@@ -179,6 +182,18 @@ struct CatalogPicker<Editor: View>: View {
                          addLabel: "\(title)を追加", canAdd: canAdd, onSubmit: submit, onAdd: add)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
+    }
+
+    private func candidateContent(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 10) {
+            candidates(visible, in: available)
+            // 初期選択の理由は候補の下に表示する
+            if let selectionNote {
+                Label(selectionNote, systemImage: "location")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func candidates(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
@@ -198,7 +213,7 @@ struct CatalogPicker<Editor: View>: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else {
-                AZFlowLayout(spacing: 8, rowSpacing: candidateRowSpacing, alignment: .leading, packToFill: true) {
+                AZFlowLayout(spacing: candidateSpacing, rowSpacing: candidateRowSpacing, alignment: .leading, packToFill: true) {
                     ForEach(visible) { choice in
                         CatalogCapsule(title: choice.label(in: available), selected: choice.id == selected,
                                        minHeight: capsuleMinHeight) {
@@ -246,12 +261,24 @@ struct CatalogPicker<Editor: View>: View {
     }
 }
 
+// 主画面と編集画面のタグ、記録フォームの店舗に使う間隔
+enum CompactCatalogSpacing {
+    static let horizontal: CGFloat = 4
+    static let vertical: CGFloat = 0
+    static let minimumHeight: CGFloat = 40
+}
+
 // 商品・店舗の選択と商品タグの選択で同じカプセルを使う
 struct CatalogCapsule: View {
+    enum Style {
+        case standard, lemon
+    }
+
     let title: String
     let selected: Bool
     var muted = false
     var minHeight: CGFloat = 44
+    var style: Style = .standard
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -259,11 +286,23 @@ struct CatalogCapsule: View {
         colorScheme == .dark ? Color(red: 0.72, green: 0.62, blue: 1) : Color(red: 0.56, green: 0.46, blue: 0.86)
     }
 
+    private var lemonFill: Color {
+        colorScheme == .dark ? Color(red: 0.39, green: 0.29, blue: 0.10) : Color(red: 1, green: 0.85, blue: 0.41)
+    }
+
     var body: some View {
         // 一覧の特殊な絞り込みは薄字にし、選択中は背景と枠で示す
-        let foreground: Color = muted ? .secondary : (selected ? (colorScheme == .dark ? .black : .white) : .primary)
-        let fill: Color = selected ? (muted ? Color(uiColor: .tertiarySystemFill) : lavender) : Color(uiColor: .systemBackground)
-        let border: Color = muted ? .secondary : lavender
+        let foreground: Color = if style == .lemon && selected { .primary }
+            else if muted { .secondary }
+            else if selected { colorScheme == .dark ? .black : .white }
+            else { .primary }
+        let fill: Color = if !selected { Color(uiColor: .systemBackground) }
+            else if style == .lemon { lemonFill }
+            else if muted { Color(uiColor: .tertiarySystemFill) }
+            else { lavender }
+        // 主画面のタグはレモン色になじむ枠を使う
+        let border: Color = if style == .lemon { Color(red: 0.69, green: 0.49, blue: 0.13) }
+            else { muted ? .secondary : lavender }
         Button(action: action) {
             Text(title)
                 .font(.subheadline)
