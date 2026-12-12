@@ -10,7 +10,6 @@ import SwiftData
 final class Product {
     static let registrationLimit = 30
     static var registrationLimitMessage: String { String(localized: "表示中の商品は\(registrationLimit)件までです") }
-    static var paidPlanNote: String { String(localized: "表示できる商品数を増やせる有料プランを検討中です") }
 
     @Attribute(.unique) var id: UUID
     var name: String
@@ -107,7 +106,6 @@ final class Store {
 @Model
 final class PriceRecord {
     static let memoLimit = 100
-    static let retentionLimit = 100
 
     @Attribute(.unique) var id: UUID
     var productID: UUID
@@ -184,6 +182,57 @@ final class PriceRecord {
 
     // 商品一覧と価格の推移で、買い値に使える購入記録の条件を揃える
     var hasComparablePurchase: Bool { wasPurchased == true && 0 < quantity }
+}
+
+// 商品や店舗に関係なく、全体の価格記録に同じ上限を適用する
+enum RecordPlan: String, Identifiable {
+    case free, advertising, plus
+
+    var id: Self { self }
+
+    var limit: Int? {
+        switch self {
+        case .free: 50
+        case .advertising: 200
+        case .plus: nil
+        }
+    }
+
+    var showsAds: Bool { self == .advertising }
+}
+
+enum RecordCapacityError: Error, Equatable {
+    case needsChoice(count: Int)
+    case alreadyOverLimit(count: Int)
+    case missingOldestRecord
+}
+
+// 並べ替え済みの記録を100件ずつ表示し、削除後は存在する最後のページに収める
+struct RecordListPage {
+    static let size = 100
+    let index: Int
+    let count: Int
+    let range: Range<Int>
+
+    init(index requestedIndex: Int, recordCount: Int) {
+        count = max(0, recordCount - 1) / Self.size + 1
+        index = min(max(0, requestedIndex), count - 1)
+        let start = index * Self.size
+        range = start..<(start + min(Self.size, recordCount - start))
+    }
+}
+
+// 記録日が3年前の同日より前なら、全プランで保存期間外とする
+enum RecordRetention {
+    static let years = 3
+    static let reviewedKey = "recordRetention.reviewed.v1"
+    static let lastCheckedDayKey = "recordRetention.lastCheckedDay.v1"
+    static let lastNoticeDayKey = "recordRetention.lastNoticeDay.v1"
+
+    static func cutoff(on date: Date = .now) -> Int {
+        let calendar = RecordDay.calendar
+        return RecordDay.key(calendar.date(byAdding: .year, value: -years, to: date) ?? date)
+    }
 }
 
 // 一覧に影響する保存だけ、変更したデータの種類を画面に伝える
@@ -286,24 +335,45 @@ extension ModelContext {
         }
     }
 
-    // 新規記録を残し、同じ商品の古い記録の削除を呼び出し側の保存に含める
-    func insertPriceRecord(_ record: PriceRecord) throws {
-        let productID = record.productID
-        let descriptor = FetchDescriptor<PriceRecord>(
-            predicate: #Predicate { $0.productID == productID },
-            sortBy: [SortDescriptor(\PriceRecord.day, order: .reverse),
-                     SortDescriptor(\PriceRecord.createdAt, order: .reverse)]
-        )
-        // 過去の日付で追加しても、いま保存する記録を含めて100件に収める
-        let existing = try fetch(descriptor)
-        for oldest in existing.dropFirst(PriceRecord.retentionLimit - 1) { delete(oldest) }
+    // 上限に初めて達した件数を返し、入れ替えは新規記録と同じ保存で確定する
+    func insertPriceRecord(_ record: PriceRecord, plan: RecordPlan, canReplaceOldest: Bool) throws -> Int? {
+        guard let limit = plan.limit else {
+            insert(record)
+            return nil
+        }
+        let count = try fetchCount(FetchDescriptor<PriceRecord>())
+        guard count <= limit else { throw RecordCapacityError.alreadyOverLimit(count: count) }
+        if count == limit {
+            guard canReplaceOldest else { throw RecordCapacityError.needsChoice(count: count) }
+            // 商品をまたいで、記録日と登録日時が最も古い保存済みの1件を選ぶ
+            var oldest = FetchDescriptor<PriceRecord>(sortBy: [SortDescriptor(\PriceRecord.day),
+                                                                SortDescriptor(\PriceRecord.createdAt)])
+            oldest.fetchLimit = 1
+            guard let recordToReplace = try fetch(oldest).first else { throw RecordCapacityError.missingOldestRecord }
+            delete(recordToReplace)
+        }
         insert(record)
+        return count + 1 == limit ? limit : nil
     }
 
     // 記録の削除を保存できなければ、一覧と編集画面のどちらでも取り消す
     func deletePriceRecord(_ record: PriceRecord) throws {
         try performCatalogMutation(.records) { _ in
             delete(record)
+        }
+    }
+
+    func expiredRecordCount(before cutoff: Int) throws -> Int {
+        try fetchCount(FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.day < cutoff }))
+    }
+
+    // 期限を過ぎた価格記録だけを対象にし、削除に失敗したらまとめて戻す
+    func pruneExpiredRecords(before cutoff: Int, persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> Int {
+        let expired = try fetch(FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.day < cutoff }))
+        guard !expired.isEmpty else { return 0 }
+        return try performCatalogMutation(.records, persist: persist) { _ in
+            for record in expired { delete(record) }
+            return expired.count
         }
     }
 }

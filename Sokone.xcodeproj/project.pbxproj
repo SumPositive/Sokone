@@ -31,6 +31,8 @@
 		C06384C4B4FAB676BE799E48 /* PriceCalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */; };
 		E815C61B169AFC3164D25220 /* DataIntegrityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F4AD9033860A091EBF35F79 /* DataIntegrityTests.swift */; };
 		EEB139FF6ADEF9C7B6FADC95 /* SokoneBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F89479368B8B889066FAB81 /* SokoneBackup.swift */; };
+		9CB910C63B336C862BF78F9D /* RecordPlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19736316364A9855CC36145A /* RecordPlanViews.swift */; };
+		EF93D8C7D77188885E4ED655 /* RecordPlanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D8809E4F18AFC275CBAE0FB /* RecordPlanStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -77,6 +79,9 @@
 		9F89479368B8B889066FAB81 /* SokoneBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneBackup.swift; sourceTree = "<group>"; };
 		CD79BA7873CF9CC1DCD37408 /* SokoneTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SokoneTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceCalculatorTests.swift; sourceTree = "<group>"; };
+		19736316364A9855CC36145A /* RecordPlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordPlanViews.swift; sourceTree = "<group>"; };
+		5D8809E4F18AFC275CBAE0FB /* RecordPlanStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordPlanStore.swift; sourceTree = "<group>"; };
+		E78E99550A42E9590BD535CA /* Sokone.storekit */ = {isa = PBXFileReference; path = Sokone.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				77E55CDD76ECD5A999A069EA /* Sokone */,
+				289E6165F6117F9B928C0DAB /* Configuration */,
 				A0AA742981C87A0DBF300393 /* SokoneUITests */,
 				9C39778C3D70C2965676AF42 /* SokoneTests */,
 				AF0F7C5FC3F6B29C213B79EC /* Products */,
@@ -105,6 +111,7 @@
 			isa = PBXGroup;
 			children = (
 				62624F0D49F96330A755D2EE /* CatalogViews.swift */,
+				19736316364A9855CC36145A /* RecordPlanViews.swift */,
 				E7755E9E5F1D0DE1CDCFD7B9 /* PriceEditor.swift */,
 				559ED9716525D4C473E61765 /* ProductDetail.swift */,
 				82C585A199F647C097E65AA1 /* TagManagement.swift */,
@@ -162,6 +169,7 @@
 			children = (
 				E1E80D12927E94AD88534C35 /* Pricing.swift */,
 				344B578787EF370A0D4AC784 /* Records.swift */,
+				5D8809E4F18AFC275CBAE0FB /* RecordPlanStore.swift */,
 				9F89479368B8B889066FAB81 /* SokoneBackup.swift */,
 				67855D69AC714AA3B227C111 /* StoreLocation.swift */,
 			);
@@ -185,6 +193,14 @@
 				F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */,
 			);
 			path = SokoneTests;
+			sourceTree = "<group>";
+		};
+		289E6165F6117F9B928C0DAB /* Configuration */ = {
+			isa = PBXGroup;
+			children = (
+				E78E99550A42E9590BD535CA /* Sokone.storekit */,
+			);
+			path = Configuration;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -311,6 +327,7 @@
 				2CC765DE46FB0D688841FAC3 /* AZFlowLayout.swift in Sources */,
 				2E40C0B5861E431FB019A5F1 /* CatalogPicker.swift in Sources */,
 				ED3ADB5A9FFC1904C53D0AC7 /* CatalogViews.swift in Sources */,
+				9CB910C63B336C862BF78F9D /* RecordPlanViews.swift in Sources */,
 				7799DA8860423693CCFDA4C7 /* EntryControls.swift in Sources */,
 				CEC95C5486997981DAF1F350 /* HomeAdBanner.swift in Sources */,
 				B502C7E4199CC26E941546B9 /* NumericKeypad.swift in Sources */,
@@ -319,6 +336,7 @@
 				E8598ACF87FAEBC720D986F0 /* Pricing.swift in Sources */,
 				F45E57366028BCD964C33ACB /* ProductDetail.swift in Sources */,
 				6338481D1AED7E6186B122BB /* Records.swift in Sources */,
+				EF93D8C7D77188885E4ED655 /* RecordPlanStore.swift in Sources */,
 				EEB139FF6ADEF9C7B6FADC95 /* SokoneBackup.swift in Sources */,
 				67855D69AC714AA3B227C110 /* StoreLocation.swift in Sources */,
 				376DC69B5D2CD7C8BFE712C2 /* SokoneApp.swift in Sources */,

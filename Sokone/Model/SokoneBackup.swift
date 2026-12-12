@@ -187,21 +187,34 @@ extension SokoneBackup {
                          records: context.fetch(FetchDescriptor<PriceRecord>()).map(RecordBackup.init))
     }
 
-    static func restore(_ data: Data, in context: ModelContext,
-                        persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
+    static func decode(_ data: Data) throws -> SokoneBackup {
         guard let backup = try? JSONDecoder().decode(Self.self, from: data),
               backup.productName == productName, 1 <= backup.version else { throw RestoreError.notBackup }
         guard backup.version <= currentVersion else { throw RestoreError.newerVersion }
+        return backup
+    }
 
+    func expiredRecordCount(before cutoff: Int) -> Int {
+        records.lazy.filter { $0.day < cutoff }.count
+    }
+
+    static func restore(_ data: Data, in context: ModelContext,
+                        persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
+        try decode(data).restore(in: context, persist: persist)
+    }
+
+    func restore(in context: ModelContext, keepingRecordsFrom cutoff: Int? = nil,
+                 persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
+        let backup = self
         // 一覧の取得や検証を済ませるまで、既存のデータは変更しない
-        let products = try index(context.fetch(FetchDescriptor<Product>()), by: \.id)
-        let tags = try index(context.fetch(FetchDescriptor<ProductTag>()), by: \.key)
-        let stores = try index(context.fetch(FetchDescriptor<Store>()), by: \.id)
-        let records = try index(context.fetch(FetchDescriptor<PriceRecord>()), by: \.id)
-        let incomingProducts = try index(backup.products, by: \.id)
-        let incomingStores = try index(backup.stores, by: \.id)
-        _ = try index(backup.tags, by: \.key)
-        _ = try index(backup.records, by: \.id)
+        let products = try Self.index(context.fetch(FetchDescriptor<Product>()), by: \.id)
+        let tags = try Self.index(context.fetch(FetchDescriptor<ProductTag>()), by: \.key)
+        let stores = try Self.index(context.fetch(FetchDescriptor<Store>()), by: \.id)
+        let records = try Self.index(context.fetch(FetchDescriptor<PriceRecord>()), by: \.id)
+        let incomingProducts = try Self.index(backup.products, by: \.id)
+        let incomingStores = try Self.index(backup.stores, by: \.id)
+        _ = try Self.index(backup.tags, by: \.key)
+        _ = try Self.index(backup.records, by: \.id)
         // タグ一覧と商品への割り当てが、復元後も同じ検索キーで結び付くようにする
         guard backup.tags.allSatisfy({ !$0.key.isEmpty && $0.key == searchKey($0.name) }) else {
             throw RestoreError.invalidTag
@@ -216,6 +229,8 @@ extension SokoneBackup {
 
         let storeIDs = Set(stores.keys).union(incomingStores.keys).union([Store.unknownID])
         try backup.validateRecords(productIDs: Set(archiveStates.keys), storeIDs: storeIDs)
+        // 復元前に案内した日付を基準にし、期限外の記録は上書きや追加の対象にしない
+        let recordsToRestore = cutoff.map { cutoff in backup.records.filter { cutoff <= $0.day } } ?? backup.records
 
         // 取り込み前の変更を確定し、復元に失敗した場合に復元分だけを取り消す
         if context.hasChanges { try context.save() }
@@ -262,7 +277,7 @@ extension SokoneBackup {
                 item.apply(to: store)
             }
             var recordAdded = 0
-            for item in backup.records {
+            for item in recordsToRestore {
                 if let record = records[item.id] {
                     mutation.preserve(record)
                     item.apply(to: record)
@@ -271,10 +286,10 @@ extension SokoneBackup {
                     recordAdded += 1
                 }
             }
-            // 復元では価格履歴を保持し、100件への整理は次の新規記録の保存時に行う
+            // 復元では利用プランの上限を超える価格履歴も保持する
             return RestoreResult(productCount: backup.products.count,
                                  storeCount: backup.stores.lazy.filter { $0.id != Store.unknownID }.count,
-                                 recordAdded: recordAdded, recordUpdated: backup.records.count - recordAdded)
+                                 recordAdded: recordAdded, recordUpdated: recordsToRestore.count - recordAdded)
         }
     }
 

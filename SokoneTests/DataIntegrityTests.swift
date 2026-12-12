@@ -8,6 +8,19 @@ import XCTest
 final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
 
+    func testRecordListPagesRespectBoundariesAndClampAfterDeletion() {
+        // 100件で区切り、101件目以降だけ次のページに出す
+        XCTAssertEqual(RecordListPage(index: 0, recordCount: 0).range, 0..<0)
+        XCTAssertEqual(RecordListPage(index: 0, recordCount: 100).count, 1)
+        XCTAssertEqual(RecordListPage(index: 0, recordCount: 101).range, 0..<100)
+        XCTAssertEqual(RecordListPage(index: 1, recordCount: 101).range, 100..<101)
+        XCTAssertEqual(RecordListPage(index: 1, recordCount: 200).range, 100..<200)
+        XCTAssertEqual(RecordListPage(index: 2, recordCount: 201).range, 200..<201)
+        let afterDeletion = RecordListPage(index: 2, recordCount: 200)
+        XCTAssertEqual(afterDeletion.index, 1)
+        XCTAssertEqual(afterDeletion.range, 100..<200)
+    }
+
     @MainActor
     func testBackupRoundTripAndRepeatedRestore() throws {
         let original = try makeContext()
@@ -147,52 +160,124 @@ final class DataIntegrityTests: XCTestCase {
     }
 
     @MainActor
-    func testRecordLimitKeepsNewRecordAndPrunesOnlyItsProduct() throws {
+    func testThreeYearCleanupUsesRecordDateAndKeepsBoundary() throws {
+        let cutoff = RecordRetention.cutoff(on: RecordDay.date(20261212))
+        XCTAssertEqual(cutoff, 20231212)
+        XCTAssertEqual(RecordRetention.cutoff(on: RecordDay.date(20280229)), 20250228)
         let context = try makeContext()
-        let product = Product(name: "対象")
-        let other = Product(name: "別の商品")
-        context.insert(product)
-        context.insert(other)
-        // 同一日付の古い2件は、作成日時で削除順を決める
-        let oldest = try makeRecord(for: product, day: 20260101)
-        oldest.createdAt = Date(timeIntervalSince1970: 1)
-        let next = try makeRecord(for: product, day: 20260101)
-        next.createdAt = Date(timeIntervalSince1970: 2)
-        context.insert(oldest)
-        context.insert(next)
-        for _ in 2..<100 { context.insert(try makeRecord(for: product)) }
-        let unrelated = try makeRecord(for: other)
-        context.insert(unrelated)
+        let (product, store, recent) = try seed(context)
+        let expired = try makeRecord(for: product, storeID: store.id, day: 20231211)
+        expired.createdAt = RecordDay.date(20261212)
+        let boundary = try makeRecord(for: product, storeID: store.id, day: cutoff)
+        boundary.createdAt = RecordDay.date(20200101)
+        context.insert(expired)
+        context.insert(boundary)
         try context.save()
+        let expiredID = expired.id
 
-        let newRecord = try makeRecord(for: product, day: 20250101)
-        let oldestID = oldest.id
-        let newID = newRecord.id
-        XCTAssertThrowsError(try context.performCatalogMutation(.records, persist: { _ in throw SimulatedError.failure }) { _ in
-            try context.insertPriceRecord(newRecord)
-        })
-        var ids = Set(try context.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
-        XCTAssertTrue(ids.contains(oldestID))
-        XCTAssertFalse(ids.contains(newID))
-
-        let retry = try makeRecord(for: product, day: 20250101)
-        try context.performCatalogMutation(.records) { _ in try context.insertPriceRecord(retry) }
+        XCTAssertEqual(try context.expiredRecordCount(before: cutoff), 1)
+        XCTAssertThrowsError(try context.pruneExpiredRecords(before: cutoff, persist: { _ in throw SimulatedError.failure }))
+        XCTAssertEqual(try context.expiredRecordCount(before: cutoff), 1)
+        XCTAssertEqual(try context.pruneExpiredRecords(before: cutoff), 1)
+        XCTAssertEqual(try context.pruneExpiredRecords(before: cutoff), 0)
         let reopened = ModelContext(context.container)
-        ids = Set(try reopened.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
-        XCTAssertEqual(ids.count, 101)
-        XCTAssertFalse(ids.contains(oldestID))
-        XCTAssertTrue(ids.contains(next.id))
-        XCTAssertTrue(ids.contains(retry.id))
-        XCTAssertTrue(ids.contains(unrelated.id))
+        let surviving = Set(try reopened.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
+        XCTAssertEqual(surviving, Set([recent.id, boundary.id]))
+        XCTAssertFalse(surviving.contains(expiredID))
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<Product>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<Store>()), 1)
     }
 
     @MainActor
-    func testBackupKeepsFullHistoryUntilNextRecordIsSaved() throws {
+    func testBackupExclusionKeepsExistingOldRecordsAndRestoresBoundary() throws {
+        let context = try makeContext()
+        let (product, store, recent) = try seed(context)
+        let cutoff = 20231212
+        let existing = try makeRecord(for: product, storeID: store.id, day: 20231210)
+        existing.memo = "端末に残すメモ"
+        context.insert(existing)
+        try context.save()
+        var backup = try SokoneBackup.snapshot(in: context)
+        let oldIndex = try XCTUnwrap(backup.records.firstIndex { $0.id == existing.id })
+        backup.records[oldIndex].memo = "古いバックアップのメモ"
+        let boundary = try makeRecord(for: product, storeID: store.id, day: cutoff)
+        let expired = try makeRecord(for: product, storeID: store.id, day: 20231211)
+        backup.records.append(.init(boundary))
+        backup.records.append(.init(expired))
+
+        let pending = try SokoneBackup.decode(JSONEncoder().encode(backup))
+        XCTAssertEqual(pending.expiredRecordCount(before: cutoff), 2)
+        let result = try pending.restore(in: context, keepingRecordsFrom: cutoff)
+        XCTAssertEqual(result.recordAdded, 1)
+        XCTAssertEqual(result.recordUpdated, 1)
+        XCTAssertEqual(existing.memo, "端末に残すメモ")
+        let saved = Set(try context.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
+        XCTAssertEqual(saved, Set([existing.id, recent.id, boundary.id]))
+    }
+
+    @MainActor
+    func testRecordLimitsCountAcrossProductsAndOnlyReplaceAfterConfirmation() throws {
+        for plan in [RecordPlan.free, .advertising] {
+            let limit = try XCTUnwrap(plan.limit)
+            let context = try makeContext()
+            let product = Product(name: "対象")
+            let other = Product(name: "別の商品")
+            context.insert(product)
+            context.insert(other)
+            // 最古の記録は別商品に置き、同じ記録日の場合は登録日時で順序を決める
+            let oldest = try makeRecord(for: other, day: 20260101)
+            oldest.createdAt = Date(timeIntervalSince1970: 1)
+            let next = try makeRecord(for: other, day: 20260101)
+            next.createdAt = Date(timeIntervalSince1970: 2)
+            context.insert(oldest)
+            context.insert(next)
+            for _ in 2..<(limit - 1) { context.insert(try makeRecord(for: product)) }
+            try context.save()
+
+            let reachesLimit = try makeRecord(for: product)
+            let reached = try context.performCatalogMutation(.records) { _ in
+                try context.insertPriceRecord(reachesLimit, plan: plan, canReplaceOldest: false)
+            }
+            XCTAssertEqual(reached, limit)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<PriceRecord>()), limit)
+
+            let oldestID = oldest.id
+            let newRecord = try makeRecord(for: product, day: 20250101)
+            let newID = newRecord.id
+            XCTAssertThrowsError(try context.performCatalogMutation(.records) { _ in
+                try context.insertPriceRecord(newRecord, plan: plan, canReplaceOldest: false)
+            }) {
+                XCTAssertEqual($0 as? RecordCapacityError, .needsChoice(count: limit))
+            }
+            XCTAssertThrowsError(try context.performCatalogMutation(.records, persist: { _ in throw SimulatedError.failure }) { _ in
+                try context.insertPriceRecord(newRecord, plan: plan, canReplaceOldest: true)
+            })
+            let afterFailure = Set(try context.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
+            XCTAssertTrue(afterFailure.contains(oldestID))
+            XCTAssertFalse(afterFailure.contains(newID))
+
+            // 過去の日付を追加した場合も、今の入力を保存し、既存の最古の1件だけを整理する
+            let retry = try makeRecord(for: product, day: 20250101)
+            let repeatPrompt = try context.performCatalogMutation(.records) { _ in
+                try context.insertPriceRecord(retry, plan: plan, canReplaceOldest: true)
+            }
+            XCTAssertNil(repeatPrompt)
+            let reopened = ModelContext(context.container)
+            let ids = Set(try reopened.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
+            XCTAssertEqual(ids.count, limit)
+            XCTAssertFalse(ids.contains(oldestID))
+            XCTAssertTrue(ids.contains(next.id))
+            XCTAssertTrue(ids.contains(retry.id))
+        }
+    }
+
+    @MainActor
+    func testBackupOverLimitIsPreservedUntilPlanChangesOrUserOrganizesRecords() throws {
         let source = try makeContext()
         _ = try seed(source)
         var backup = try SokoneBackup.snapshot(in: source)
         let template = try XCTUnwrap(backup.records.first)
-        for offset in 1...100 {
+        for offset in 1...200 {
             var entry = template
             entry.id = UUID()
             entry.day = RecordDay.offset(template.day, by: -offset)
@@ -200,17 +285,54 @@ final class DataIntegrityTests: XCTestCase {
         }
 
         let context = try makeContext()
-        let data = try JSONEncoder().encode(backup)
-        _ = try SokoneBackup.restore(data, in: context)
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PriceRecord>()), 101)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: context)
         let product = try XCTUnwrap(context.fetch(FetchDescriptor<Product>()).first)
         let newRecord = try makeRecord(for: product)
-        try context.performCatalogMutation(.records) { _ in try context.insertPriceRecord(newRecord) }
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PriceRecord>()), 100)
+        let originalIDs = Set(backup.records.map(\.id))
+        for plan in [RecordPlan.free, .advertising] {
+            XCTAssertThrowsError(try context.performCatalogMutation(.records) { _ in
+                try context.insertPriceRecord(newRecord, plan: plan, canReplaceOldest: true)
+            }) {
+                XCTAssertEqual($0 as? RecordCapacityError, .alreadyOverLimit(count: 201))
+            }
+            XCTAssertEqual(Set(try context.fetch(FetchDescriptor<PriceRecord>()).map(\.id)), originalIDs)
+        }
+        let reached = try context.performCatalogMutation(.records) { _ in
+            try context.insertPriceRecord(newRecord, plan: .plus, canReplaceOldest: false)
+        }
+        XCTAssertNil(reached)
         let allIDs = Set(try context.fetch(FetchDescriptor<PriceRecord>()).map(\.id))
-        XCTAssertTrue(allIDs.contains(newRecord.id))
-        XCTAssertFalse(allIDs.contains(backup.records[100].id))
-        XCTAssertFalse(allIDs.contains(backup.records[99].id))
+        XCTAssertEqual(allIDs, originalIDs.union([newRecord.id]))
+    }
+
+    @MainActor
+    func testPlanChoiceAndLimitAcknowledgementPersistSeparately() throws {
+        let suiteName = "SokoneTests.RecordPlan.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let plans = RecordPlanStore(defaults: defaults, usesStoreKit: false)
+        XCTAssertEqual(plans.plan, .free)
+        XCTAssertFalse(plans.showsAds)
+        plans.reachedLimit(count: 50)
+        XCTAssertEqual(plans.offer?.plan, .free)
+        XCTAssertFalse(plans.canReplaceOldest)
+
+        plans.choose(.advertising)
+        plans.offer = nil
+        XCTAssertTrue(plans.showsAds)
+        XCTAssertFalse(plans.canReplaceOldest)
+        plans.reachedLimit(count: 200)
+        XCTAssertEqual(plans.offer?.plan, .advertising)
+        plans.choose(.advertising, confirmsRolling: true)
+
+        let reopened = RecordPlanStore(defaults: defaults, usesStoreKit: false)
+        XCTAssertEqual(reopened.plan, .advertising)
+        XCTAssertTrue(reopened.canReplaceOldest)
+        reopened.reachedLimit(count: 200)
+        XCTAssertNil(reopened.offer)
+        reopened.choose(.free)
+        XCTAssertFalse(reopened.canReplaceOldest)
     }
 
     @MainActor

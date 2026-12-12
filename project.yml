@@ -6,6 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+fileGroups:
+  - Configuration
 packages:
   GoogleMobileAds:
     url: https://github.com/googleads/swift-package-manager-google-mobile-ads.git
@@ -83,6 +85,7 @@ schemes:
         Sokone: all
     run:
       config: Debug
+      storeKitConfiguration: Configuration/Sokone.storekit
     test:
       targets:
         - SokoneTests

@@ -1,0 +1,32 @@
+{
+  "identifier" : "D53866DA-356C-42F1-9C55-8972FABCDF94",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "150",
+      "familyShareable" : false,
+      "internalID" : "C45F9F54-A13B-423A-9C08-95B484A1D690",
+      "localizations" : [
+        {
+          "description" : "広告なしで、過去3年分の価格記録を件数制限なく保存できます。",
+          "displayName" : "底値メモ Plus",
+          "locale" : "ja_JP"
+        }
+      ],
+      "productID" : "com.azukid.sokone.plus",
+      "referenceName" : "Sokone Plus",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "ja_JP",
+    "_storefront" : "JPN",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

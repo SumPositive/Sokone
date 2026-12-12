@@ -25,6 +25,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(RecordPlanStore.self) private var recordPlans
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
@@ -664,6 +665,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         do {
             let result = try preview.get()
             let day = RecordDay.key(date)
+            // 整理前の旧記録は元の日付で編集できるが、期間外の日付で新しく登録しない
+            if record?.day != day, day < RecordRetention.cutoff() {
+                error = "価格記録の保存期間は過去3年間です。日付を3年以内に変更してください。"
+                return
+            }
             // メモだけの更新は、商品や店舗の件数・並び順に影響しない
             let affectsCatalog = record.map { current in
                 current.day != day || current.storeID != selectedStoreID
@@ -671,6 +677,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                     || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
             } ?? true
             // 追加・間引き・店舗設定を一括で保存する
+            var reachedLimit: Int?
             let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { mutation -> PriceRecord in
                 let savedRecord: PriceRecord
                 if let record {
@@ -692,7 +699,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 } else {
                     savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                                   listPrice: product.listPrice, input: input, result: result)
-                    try context.insertPriceRecord(savedRecord)
+                    reachedLimit = try context.insertPriceRecord(savedRecord, plan: recordPlans.plan,
+                                                                 canReplaceOldest: recordPlans.canReplaceOldest)
                     mutation.preserve(product, \.lastSelectedStoreID)
                     product.lastSelectedStoreID = selectedStoreID
                 }
@@ -724,6 +732,16 @@ struct PriceEditor<AdditionalContent: View>: View {
                 didSave = true
             } else {
                 dismiss()
+            }
+            // 上限到達の案内は、DBの保存と記録画面の処理が完了してから表示する
+            if let reachedLimit { recordPlans.reachedLimit(count: reachedLimit) }
+        } catch let capacity as RecordCapacityError {
+            // 上限を超えた既存データや確認前の履歴は削除せず、入力を保持する
+            switch capacity {
+            case .needsChoice(let count), .alreadyOverLimit(let count):
+                recordPlans.needsChoice(count: count)
+            case .missingOldestRecord:
+                self.error = "入れ替える記録を確認できませんでした。もう一度保存してください。"
             }
         } catch {
             self.error = "価格を保存できませんでした。\(error.localizedDescription)"
