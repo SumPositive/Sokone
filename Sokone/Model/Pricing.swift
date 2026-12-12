@@ -372,6 +372,16 @@ enum PriceEntryLimits {
     }
 }
 
+// 価格と計算方式が変わったときだけ計算結果を作り直すための入力
+struct PriceCalculationRequest: Equatable {
+    let input: PriceInput
+    var version = PriceCalculator.currentVersion
+
+    func evaluate() -> Result<PriceResult, Error> {
+        Result { try PriceCalculator.calculate(input, version: version) }
+    }
+}
+
 enum PriceCalculator {
     static let currentVersion = 3
 

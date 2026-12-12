@@ -28,6 +28,11 @@ struct PricePanelPalette {
 }
 
 extension View {
+    // シートにはライト・ダークに追従する不透明な背景を使う
+    func opaqueSheetBackground(_ color: UIColor = .systemGroupedBackground) -> some View {
+        presentationBackground(Color(uiColor: color))
+    }
+
     /// 店名・商品名は折り返さず省略もせず、1行に収まるまで文字を縮める
     func oneLineName() -> some View {
         lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
@@ -555,6 +560,7 @@ private struct NumberEntrySheet: View {
             }
         }
         .presentationDetents([.fraction(0.65), .large])
+        .opaqueSheetBackground()
     }
 
     private func handle(_ key: NumericKeypadKey) {
@@ -692,7 +698,7 @@ struct HelpTextSheet: View {
             }
         }
         .presentationDetents([fittedDetent, .large], selection: $selectedDetent)
-        .presentationBackground(Color(uiColor: .systemBackground))
+        .opaqueSheetBackground(.systemBackground)
     }
 }
 

@@ -18,6 +18,7 @@ struct ProductDetail: View {
     @Query(sort: \Store.name) private var stores: [Store]
     let product: Product
     @Binding private var path: NavigationPath
+    @State private var overviewHistory = PriceHistoryCache()
     @State private var editProduct = false
     @State private var chartBubble: ChartBubble?
     @State private var deleteCandidate: PriceRecord?
@@ -164,16 +165,17 @@ struct ProductDetail: View {
 
     private var overview: some View {
         let records = visibleRecords
-        let stats = PriceStats.through(RecordDay.key(.now), in: records)
+        let history = overviewHistory.snapshot(for: records)
+        let stats = overviewHistory.stats(for: history, endingOn: RecordDay.key(.now), includingDay: true)
         return Form {
             Section {
-                PriceHistoryChart(records: records, stores: stores, onBubble: { chartBubble = $0 })
+                PriceHistoryChart(history: history, stores: stores, onBubble: { chartBubble = $0 })
             } header: {
                 panelHeading("価格の推移")
             }
-            if let latest = records.first(where: { $0.comparablePrice != nil }), let price = latest.comparablePrice {
+            if let latest = history.records.first(where: { history.prices[$0.id] != nil }), let price = history.prices[latest.id] {
                 Section {
-                    PriceComparison(price: price, stats: PriceStats.before(latest.day, in: records))
+                    PriceComparison(price: price, stats: overviewHistory.stats(for: history, endingOn: latest.day, includingDay: false))
                     Text("\(RecordDay.label(latest.day)) · \(storeName(latest.storeID))")
                         .font(.footnote).foregroundStyle(.secondary)
                 } header: {
@@ -207,7 +209,9 @@ struct ProductDetail: View {
         .navigationTitle(product.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .sheet(isPresented: $editProduct) { ProductEditor(product: product) }
+        .sheet(isPresented: $editProduct) {
+            ProductEditor(product: product).opaqueSheetBackground()
+        }
         .confirmationDialog("この価格記録を削除しますか？", isPresented: $showDelete, titleVisibility: .visible) {
             deleteActions
         }
@@ -396,20 +400,22 @@ private func priceRecordEditor(_ record: PriceRecord?) -> some View {
 
 // 価格の推移と記録フォームで、同じグラフと操作案内を使う
 struct RecentPriceChart: View {
-    let records: [PriceRecord]
-    let buyTimeCeiling: Decimal?
+    let history: PriceHistorySnapshot
+    let reference: PriceTrendReference
     var comparison: PriceHistoryChart.Comparison? = nil
     let onDaysSelected: ([Int]) -> Void
 
     var body: some View {
         VStack(spacing: 8) {
-            PriceHistoryChart(records: records, stores: [], showsRecentDays: true,
-                              buyTimeCeiling: buyTimeCeiling, comparison: comparison, onDaysSelected: onDaysSelected)
-            if comparison == nil, !records.isEmpty {
+            PriceHistoryChart(history: history, stores: [], reference: reference,
+                              comparison: comparison, onDaysSelected: onDaysSelected)
+            if comparison == nil, !reference.chartRecords.isEmpty {
+                // 案内は文字サイズを保ったまま中央揃えの1行にする
                 Text("点をタップして詳細表示")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .oneLineName()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
@@ -419,7 +425,7 @@ struct RecentPriceChart: View {
 // 選んだ枠の記録を日付ごとに表示し、呼び出し元で必要な操作を付ける
 struct ChartDayDetails<RecordContent: View>: View {
     let days: [Int]
-    let records: [PriceRecord]
+    let history: PriceHistorySnapshot
     let stores: [Store]
     var comparison: PriceHistoryChart.Comparison? = nil
     var comparisonStoreName: String? = nil
@@ -427,21 +433,16 @@ struct ChartDayDetails<RecordContent: View>: View {
     @ViewBuilder let recordContent: (PriceRecord, ChartDayDetailRow) -> RecordContent
     @Environment(\.colorScheme) private var colorScheme
 
-    private struct PricedRecord: Identifiable {
-        let record: PriceRecord
-        let price: Decimal?
-        var id: UUID { record.id }
-    }
-
     var body: some View {
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
         ForEach(days, id: \.self) { day in
             RecordDateText(date: RecordDay.date(day), monthDayFont: .subheadline)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(recordsOnDay(day)) { row in
-                recordContent(row.record, ChartDayDetailRow(
-                    title: Text(storeNames[row.record.storeID] ?? Store.unknownName), memo: row.record.memo,
-                    price: row.price, wasPurchased: row.record.wasPurchased
+            // 日付を選んだときは、すでに価格順に並べたその日の記録だけを読む
+            ForEach(history.recordsByDay[day] ?? []) { record in
+                recordContent(record, ChartDayDetailRow(
+                    title: Text(storeNames[record.storeID] ?? Store.unknownName), memo: record.memo,
+                    price: history.prices[record.id], wasPurchased: record.wasPurchased
                 ))
             }
             if let comparison, comparison.day == day {
@@ -457,18 +458,6 @@ struct ChartDayDetails<RecordContent: View>: View {
         if let comparisonStoreName { return Text(verbatim: comparisonStoreName) }
         let textColor: Color = colorScheme == .dark ? .orange : Color(red: 0.68, green: 0.30, blue: 0.04)
         return Text("今日の価格").foregroundColor(textColor)
-    }
-
-    private func recordsOnDay(_ day: Int) -> [PricedRecord] {
-        // 安い順に並べ、価格のない旧記録は末尾、同額なら登録時刻の新しい順にする
-        records.filter { $0.day == day }.map { PricedRecord(record: $0, price: $0.comparablePrice) }.sorted {
-            switch ($0.price, $1.price) {
-            case let (left?, right?) where left != right: return left < right
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return $1.record.createdAt < $0.record.createdAt
-            }
-        }
     }
 }
 
@@ -517,6 +506,12 @@ struct PurchasePriceHistory: View {
         var id: UUID { record.id }
     }
 
+    private struct SortKey: Equatable {
+        let historyID: UUID
+        let option: SortOption
+        let ascending: Bool
+    }
+
     private struct RecordDestination: Hashable {
         let id: UUID
     }
@@ -524,6 +519,8 @@ struct PurchasePriceHistory: View {
     @Environment(\.colorScheme) private var colorScheme
     @Query private var records: [PriceRecord]
     @Query(sort: \Store.name) private var stores: [Store]
+    @State private var historyCache = PriceHistoryCache()
+    @State private var orderedRecordCache = LastComputedValue<SortKey, [RecordRow]>()
     @State private var sortOption: SortOption = .date
     @State private var selectedChartDays: [Int] = []
     @State private var ascending = false
@@ -543,8 +540,10 @@ struct PurchasePriceHistory: View {
 
     var body: some View {
         // 商品1点分の税込価格で、描画幅に応じた件数の推移を表示する
-        let reference = PriceTrendReference(records, through: RecordDay.key(.now))
-        let recent = reference.chartRecords
+        let history = historyCache.snapshot(for: records)
+        let reference = historyCache.reference(for: history, through: RecordDay.key(.now))
+        // 買い値は全履歴から購入済みの最新記録を選ぶ
+        let latestPurchase = history.records.first(where: \.hasComparablePurchase).flatMap { history.prices[$0.id] }
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
         List {
             Section {
@@ -565,7 +564,7 @@ struct PurchasePriceHistory: View {
                     // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
                     Button(action: onAddRecord) {
                         Label {
-                            Text("今日の価格を比較して記録する").oneLineName()
+                            Text("今日の価格を記録する").oneLineName()
                         } icon: {
                             Image(systemName: "plus.circle.fill")
                         }
@@ -574,14 +573,12 @@ struct PurchasePriceHistory: View {
             }
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let latest = recent.first?.comparablePrice {
-                        chartSummary(latest: latest, ceiling: reference.buyTimeCeiling)
-                    }
-                    RecentPriceChart(records: recent, buyTimeCeiling: reference.buyTimeCeiling) {
+                    chartSummary(latestPurchase: latestPurchase, ceiling: reference.buyTimeCeiling)
+                    RecentPriceChart(history: history, reference: reference) {
                         selectedChartDays = $0
                     }
                 }
-                ChartDayDetails(days: selectedChartDays, records: records, stores: stores) { record, label in
+                ChartDayDetails(days: selectedChartDays, history: history, stores: stores) { record, label in
                     NavigationLink(value: RecordDestination(id: record.id)) { label }
                 }
             } header: {
@@ -593,7 +590,7 @@ struct PurchasePriceHistory: View {
                     Text("価格の記録がありません").foregroundStyle(.secondary)
                 } else {
                     sortButtons
-                    ForEach(sortedRows) { row in
+                    ForEach(sortedRows(in: history)) { row in
                         NavigationLink(value: RecordDestination(id: row.id)) {
                             recordLabel(row, storeName: storeNames[row.record.storeID] ?? Store.unknownName)
                         }
@@ -621,22 +618,24 @@ struct PurchasePriceHistory: View {
         .toolbar(.visible, for: .navigationBar)
     }
 
-    private func chartSummary(latest: Decimal, ceiling: Decimal?) -> some View {
+    private func chartSummary(latestPurchase: Decimal?, ceiling: Decimal?) -> some View {
         let colors = PricePanelPalette(colorScheme: colorScheme)
+        // 購入記録がない場合も見出しと金額欄の高さを保つ
+        let latestAmount = latestPurchase.map { yenText($0) } ?? Text(verbatim: " ")
         return Group {
             if let ceiling {
                 // 左右が1行ずつ表示できる、最も大きな共通フォントを使う
                 ViewThatFits(in: .horizontal) {
-                    pricePairRow(latest: latest, ceiling: ceiling, font: .body, colors: colors)
-                    pricePairRow(latest: latest, ceiling: ceiling, font: .subheadline, colors: colors)
-                    pricePairRow(latest: latest, ceiling: ceiling, font: .footnote, colors: colors)
-                    pricePairRow(latest: latest, ceiling: ceiling, font: .caption2, colors: colors)
-                    pricePairRow(latest: latest, ceiling: ceiling, font: .system(size: 9), colors: colors)
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .body, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .subheadline, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .footnote, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .caption2, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .system(size: 9), colors: colors)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("直近の価格").font(.caption).foregroundStyle(.secondary).oneLineName()
-                    yenText(latest).font(.title2.bold()).monospacedDigit().oneLineName()
+                    Text("直近の買い値").font(.caption).foregroundStyle(.secondary).oneLineName()
+                    latestAmount.font(.title2.bold()).monospacedDigit().oneLineName()
                 }
             }
         }
@@ -646,13 +645,13 @@ struct PurchasePriceHistory: View {
         .background(colors.priceBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func pricePairRow(latest: Decimal, ceiling: Decimal, font: Font, colors: PricePanelPalette) -> some View {
+    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: PricePanelPalette) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 // 見出しには金額の幅調整を適用せず、左右とも標準の文字サイズで表示する
-                Text("直近の価格").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text("直近の買い値").font(.caption).foregroundStyle(.secondary).fixedSize()
                 // 共通の金額表示に揃え、小数点と小数部だけを小さくする
-                yenText(latest)
+                latestAmount
                     .font(font.weight(.semibold)).monospacedDigit().lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -665,7 +664,7 @@ struct PurchasePriceHistory: View {
             .foregroundStyle(colors.buyTimeText)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            // 直近の価格に必要な幅を除き、残りを買いどきに割り当てる
+            // 直近の買い値に必要な幅を除き、残りを買いどきに割り当てる
             .frame(maxWidth: .infinity, alignment: .trailing)
             .background(colors.buyTimeBackground, in: RoundedRectangle(cornerRadius: 10))
         }
@@ -680,23 +679,26 @@ struct PurchasePriceHistory: View {
         }
     }
 
-    private var sortedRows: [RecordRow] {
-        // 単価を先に求め、価格が同じ場合は日付の新しい順に並べる
-        let rows = records.map { record in
-            RecordRow(record: record, price: record.comparablePrice)
-        }
-        return rows.sorted { lhs, rhs in
-            if sortOption == .price {
-                switch (lhs.price, rhs.price) {
-                case let (left?, right?) where left != right: return ascending ? left < right : right < left
-                case (_?, nil): return true
-                case (nil, _?): return false
-                default: break
-                }
+    private func sortedRows(in history: PriceHistorySnapshot) -> [RecordRow] {
+        // グラフの選択では記録一覧の並べ替えをやり直さない
+        let key = SortKey(historyID: history.id, option: sortOption, ascending: ascending)
+        return orderedRecordCache.value(for: key) {
+            let rows = history.records.map { record in
+                RecordRow(record: record, price: history.prices[record.id])
             }
-            let left = (lhs.record.day, lhs.record.createdAt)
-            let right = (rhs.record.day, rhs.record.createdAt)
-            return sortOption == .date && ascending ? left < right : right < left
+            return rows.sorted { lhs, rhs in
+                if sortOption == .price {
+                    switch (lhs.price, rhs.price) {
+                    case let (left?, right?) where left != right: return ascending ? left < right : right < left
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    default: break
+                    }
+                }
+                let left = (lhs.record.day, lhs.record.createdAt)
+                let right = (rhs.record.day, rhs.record.createdAt)
+                return sortOption == .date && ascending ? left < right : right < left
+            }
         }
     }
 
@@ -831,7 +833,7 @@ private struct SpeechBubble: Shape {
 }
 
 struct PriceHistoryChart: View {
-    struct Comparison {
+    struct Comparison: Equatable {
         let day: Int
         let price: Decimal
         let wasPurchased: Bool
@@ -883,15 +885,48 @@ struct PriceHistoryChart: View {
         var number: Double { NSDecimalNumber(decimal: price).doubleValue }
     }
 
-    let records: [PriceRecord]
+    private struct PlotKey: Equatable {
+        let historyID: UUID
+        let referenceID: UUID?
+        let comparison: Comparison?
+        let capacity: Int
+        let period: Period
+        let storeID: UUID?
+        let today: Int
+    }
+
+    private struct PlotData {
+        let groups: [ChartDays]
+        let points: [DayPrice]
+        let slots: [Int: Double]
+        let slotCount: Int
+        let displayedDays: [Int: [Int]]
+        let recordPoints: [RecordPoint]
+        let bandBottom: Decimal?
+        let comparableRecords: [PriceRecord]
+        let storeIDs: Set<UUID>
+    }
+
+    private struct CalendarStoreKey: Equatable {
+        struct StoreName: Equatable {
+            let id: UUID
+            let name: String
+            let address: String
+        }
+        let historyID: UUID
+        let stores: [StoreName]
+    }
+
+    let history: PriceHistorySnapshot
     let stores: [Store]
-    var showsRecentDays = false
-    var buyTimeCeiling: Decimal? = nil
+    var reference: PriceTrendReference? = nil
     var comparison: Comparison? = nil
     var onDaysSelected: ([Int]) -> Void = { _ in }
     /// 選んだ点の吹き出しを親の ChartBubbleLayer へ渡す
     var onBubble: (ChartBubble?) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
+    @State private var plotCache = LastComputedValue<PlotKey, PlotData>()
+    @State private var calendarStoreCache = LastComputedValue<CalendarStoreKey, [CatalogChoice]>()
     @State private var period = Period.quarter
     @State private var storeID: UUID?
     @State private var selectedX: Double?
@@ -903,50 +938,53 @@ struct PriceHistoryChart: View {
 
     private var colors: PricePanelPalette { PricePanelPalette(colorScheme: colorScheme) }
 
-    private var filtered: [PriceRecord] {
-        // 直近のグラフでは、集計と同じ記録を使う
-        if showsRecentDays { return records }
-        let today = RecordDay.key(.now)
-        let start = period.count.map { RecordDay.offset(today, by: 1 - $0) }
-        return records.filter { record in
-            let matchesPeriod = start.map { $0 <= record.day && record.day <= today } ?? true
-            return matchesPeriod && (storeID == nil || record.storeID == storeID) && record.comparablePrice != nil
+    private var showsRecentDays: Bool { reference != nil }
+
+    private func plotData(today: Int, capacity: Int) -> PlotData {
+        // 点の選択では日別の集計と描画位置を作り直さない
+        let key = PlotKey(historyID: history.id, referenceID: reference?.id, comparison: comparison,
+                          capacity: capacity, period: period, storeID: storeID, today: today)
+        return plotCache.value(for: key) {
+            let comparable = showsRecentDays ? [] : history.records.filter { history.prices[$0.id] != nil }
+            let start = period.count.map { RecordDay.offset(today, by: 1 - $0) }
+            let filtered = reference?.chartRecords ?? comparable.filter { record in
+                let inPeriod = start.map { $0 <= record.day && record.day <= today } ?? true
+                return inPeriod && (storeID == nil || record.storeID == storeID)
+            }
+            let groups = showsRecentDays ? Array(groupedRecordDays(in: filtered).prefix(capacity).reversed()) : []
+            let points = showsRecentDays ? groups.compactMap { group -> DayPrice? in
+                // 比較日は入力中の価格までつなぎ、ほかの日は日ごとの底値を使う
+                if let comparison, comparison.day == group.latestDay {
+                    return DayPrice(id: group.latestDay, price: comparison.price)
+                }
+                return group.prices.keys.min().map { DayPrice(id: group.latestDay, price: $0) }
+            } : calendarPoints(in: filtered)
+            let slotCount = max(minimumSlotCount, groups.count)
+            let firstSlot = slotCount - groups.count
+            let slots = Dictionary(uniqueKeysWithValues: groups.enumerated().map {
+                ($0.element.latestDay, Double(firstSlot + $0.offset) + 0.5)
+            })
+            return PlotData(groups: groups, points: points, slots: slots, slotCount: slotCount,
+                            displayedDays: Dictionary(uniqueKeysWithValues: groups.map { ($0.latestDay, $0.days) }),
+                            recordPoints: recordPoints(in: groups), bandBottom: showsRecentDays ? points.map(\.price).min() : nil,
+                            comparableRecords: comparable, storeIDs: Set(comparable.map(\.storeID)))
         }
     }
 
     var body: some View {
-        let filtered = filtered
         let capacity = max(minimumSlotCount, Int(chartWidths.plot / minimumTapWidth))
-        let recentGroups = showsRecentDays ? Array(groupedRecordDays(in: filtered).prefix(capacity).reversed()) : []
-        let points = showsRecentDays ? recentGroups.compactMap { group -> DayPrice? in
-            // 比較日は入力中の価格まで曲線をつなぎ、ほかの日は日ごとの底値を使う
-            if let comparison, comparison.day == group.latestDay {
-                return DayPrice(id: group.latestDay, price: comparison.price)
-            }
-            return group.prices.keys.min().map { DayPrice(id: group.latestDay, price: $0) }
-        } : calendarPoints(in: filtered)
-        // 少ないときは10枠の右側に置き、増やすときは実際の描画幅からタップ幅を確保する
-        let slotCount = max(minimumSlotCount, recentGroups.count)
-        let firstSlot = slotCount - recentGroups.count
-        let slots = Dictionary(uniqueKeysWithValues: recentGroups.enumerated().map {
-            ($0.element.latestDay, Double(firstSlot + $0.offset) + 0.5)
-        })
+        let plot = plotData(today: RecordDay.key(.now), capacity: capacity)
+        let points = plot.points
         let position: (Int) -> Double = { day in
-            slots[day] ?? RecordDay.date(day).timeIntervalSinceReferenceDate
+            plot.slots[day] ?? RecordDay.date(day).timeIntervalSinceReferenceDate
         }
-        let selectedGroup = recentGroups.first { $0.latestDay == selectedRecentDay }
+        let selectedGroup = plot.groups.first { $0.latestDay == selectedRecentDay }
         let selected = showsRecentDays ? points.first { $0.id == selectedGroup?.latestDay } : selectedX.flatMap { x in
             points.min { abs(position($0.id) - x) < abs(position($1.id) - x) }
         }
-        let displayedDays = Dictionary(uniqueKeysWithValues: recentGroups.map { ($0.latestDay, $0.days) })
-        let recordPoints = recordPoints(in: recentGroups)
-        let bandBottom = showsRecentDays ? points.map(\.price).min() : nil
-        // 店舗候補と選択解除で、同じ比較対象の店舗IDを使う
-        let comparableRecords: [PriceRecord] = showsRecentDays ? [] : records.filter { $0.comparablePrice != nil }
-        let storeIDs = Set(comparableRecords.map(\.storeID))
         VStack(alignment: .leading, spacing: 12) {
             if !showsRecentDays {
-                calendarFilters(storeIDs: storeIDs, records: comparableRecords)
+                calendarFilters(storeIDs: plot.storeIDs, records: plot.comparableRecords)
             }
             if points.isEmpty {
                 Text("この期間の価格記録はありません").foregroundStyle(.secondary)
@@ -955,7 +993,7 @@ struct PriceHistoryChart: View {
                     Text("表示中の底値 \(yen(minimum))").font(.headline)
                 }
                 let calendarDomain = xDomain(points)
-                let domain = showsRecentDays ? 0...Double(slotCount)
+                let domain = showsRecentDays ? 0...Double(plot.slotCount)
                     : position(calendarDomain.lowerBound)...position(calendarDomain.upperBound)
                 let chart = Chart {
                     if let comparisonPrice = comparison?.price {
@@ -973,7 +1011,7 @@ struct PriceHistoryChart: View {
                             .lineStyle(StrokeStyle(lineWidth: showsRecentDays ? 1.5 : 1))
                     }
                     if showsRecentDays {
-                        recentMarks(points: points, records: recordPoints, displayedDays: displayedDays,
+                        recentMarks(points: points, records: plot.recordPoints, displayedDays: plot.displayedDays,
                                     selectedDay: selected?.id, position: position)
                     } else {
                         calendarMarks(points: points, selectedDay: selected?.id, position: position)
@@ -981,7 +1019,7 @@ struct PriceHistoryChart: View {
                 }
                 // 価格帯は背景だけに描き、グラフの目盛や点の選択に影響させない
                 .chartBackground { proxy in
-                    if let bandBottom {
+                    if let bandBottom = plot.bandBottom {
                         priceBandBackground(proxy, bottom: bandBottom)
                     }
                 }
@@ -1013,8 +1051,8 @@ struct PriceHistoryChart: View {
                 }
                 // 縦軸は0から始めず、記録された価格の範囲に合わせる
                 .chartYScale(domain: .automatic(includesZero: false), range: .plotDimension(padding: 16))
-                interactiveChart(chart, selected: selected, position: position, records: filtered,
-                                 recentDays: recentGroups.map(\.latestDay), slotCount: slotCount)
+                interactiveChart(chart, selected: selected, position: position,
+                                 recentDays: plot.groups.map(\.latestDay), slotCount: plot.slotCount)
             }
         }
         .onChange(of: selectedGroup?.days, initial: true) { _, days in
@@ -1024,17 +1062,22 @@ struct PriceHistoryChart: View {
         .onChange(of: storeID) { selectedX = nil }
         .onChange(of: comparison?.day) { selectedRecentDay = nil }
         .onChange(of: points.map(\.id)) { selectedX = nil }
-        .onChange(of: storeIDs) { _, ids in
+        .onChange(of: plot.storeIDs) { _, ids in
             if let storeID, !ids.contains(storeID) { self.storeID = nil }
         }
     }
 
     @ViewBuilder
     private func calendarFilters(storeIDs: Set<UUID>, records: [PriceRecord]) -> some View {
-        // この商品の比較できる記録が多い順に店舗候補を並べる
-        let matchingStores = stores.filter { storeIDs.contains($0.id) }
-        let sortedChoices = Store.choicesByReferenceCount(matchingStores, records: records)
-        let choices = storeIDs.contains(Store.unknownID) ? [Store.unknownChoice] + sortedChoices : sortedChoices
+        // 期間グラフの点を選んでも、店舗候補の件数や順序は再計算しない
+        let key = CalendarStoreKey(historyID: history.id, stores: stores.map {
+            CalendarStoreKey.StoreName(id: $0.id, name: $0.name, address: $0.address)
+        })
+        let choices = calendarStoreCache.value(for: key) {
+            let matchingStores = stores.filter { storeIDs.contains($0.id) }
+            let sortedChoices = Store.choicesByReferenceCount(matchingStores, records: records)
+            return storeIDs.contains(Store.unknownID) ? [Store.unknownChoice] + sortedChoices : sortedChoices
+        }
         Dropdown(title: "期間", selection: $period, options: Period.allCases) { $0.rawValue }
         AZFlowLayout(spacing: 8, rowSpacing: 6, alignment: .leading) {
             Chip(title: "全店舗", selected: storeID == nil) { storeID = nil }
@@ -1099,7 +1142,7 @@ struct PriceHistoryChart: View {
 
     @ViewBuilder
     private func interactiveChart<Content: View>(_ chart: Content, selected: DayPrice?,
-                                                 position: @escaping (Int) -> Double, records: [PriceRecord],
+                                                 position: @escaping (Int) -> Double,
                                                  recentDays: [Int], slotCount: Int) -> some View {
         if showsRecentDays {
             // 実際の描画幅を測り、点が重なっても枠全体で関連する記録を開けるようにする
@@ -1142,7 +1185,7 @@ struct PriceHistoryChart: View {
                             let plot = geometry[anchor]
                             let y = proxy.position(forY: selected.number) ?? plot.height / 2
                             let origin = geometry.frame(in: .global).origin
-                            return bubble(day: selected.id, records: records,
+                            return bubble(day: selected.id,
                                           at: CGPoint(x: origin.x + plot.minX + x, y: origin.y + plot.minY + y))
                         }()
                         Color.clear
@@ -1157,7 +1200,7 @@ struct PriceHistoryChart: View {
     private func priceBandBackground(_ proxy: ChartProxy, bottom: Decimal) -> some View {
         GeometryReader { geometry in
             // ミント色はグラフ下端で濃く、買いどき上限に向かうほど薄くする
-            if let ceiling = buyTimeCeiling, let anchor = proxy.plotFrame {
+            if let ceiling = reference?.buyTimeCeiling, let anchor = proxy.plotFrame {
                 let plot = geometry[anchor]
                 let ceilingY = proxy.position(forY: NSDecimalNumber(decimal: ceiling).doubleValue)
                 let upper = min(max(0, ceilingY ?? (ceiling < bottom ? plot.height : 0)), plot.height)
@@ -1240,35 +1283,32 @@ struct PriceHistoryChart: View {
         return RecordDay.calendar.dateComponents([.day], from: date, to: today).day ?? 0
     }
 
-    private func bubble(day: Int, records: [PriceRecord], at point: CGPoint) -> ChartBubble {
-        // 同じ日の記録は安い順に並べ、多いときは件数だけ添える
-        // 型推論が重くならないよう、段階ごとに型を明示する
-        let dayRecords: [PriceRecord] = records.filter { $0.day == day }
-        var priced: [(record: PriceRecord, price: Decimal)] = []
-        for record in dayRecords {
-            if let price = record.comparablePrice { priced.append((record, price)) }
+    private func bubble(day: Int, at point: CGPoint) -> ChartBubble {
+        // 日別に価格順で集計した記録から、選んだ店舗の分だけ取り出す
+        let dayRecords = (history.recordsByDay[day] ?? []).filter {
+            (storeID == nil || $0.storeID == storeID) && history.prices[$0.id] != nil
         }
-        priced.sort { $0.price < $1.price }
         let date = RecordDay.label(day)
-        let entries: [ChartBubble.Entry] = priced.map { item in
-            let store = stores.first { $0.id == item.record.storeID }?.name ?? Store.unknownName
-            return ChartBubble.Entry(id: item.record.id, price: item.price, date: date,
-                                     store: store, purchased: item.record.wasPurchased == true)
+        let entries: [ChartBubble.Entry] = dayRecords.prefix(2).compactMap { record in
+            guard let price = history.prices[record.id] else { return nil }
+            let store = stores.first { $0.id == record.storeID }?.name ?? Store.unknownName
+            return ChartBubble.Entry(id: record.id, price: price, date: date,
+                                     store: store, purchased: record.wasPurchased == true)
         }
         // 1件で最大4行使うため、2件までにする
-        return ChartBubble(point: point, entries: Array(entries.prefix(2)), more: max(0, entries.count - 2))
+        return ChartBubble(point: point, entries: entries, more: max(0, dayRecords.count - 2))
     }
 
     private func calendarPoints(in records: [PriceRecord]) -> [DayPrice] {
         Dictionary(grouping: records, by: \.day).compactMap { day, entries in
-            entries.compactMap(\.comparablePrice).min().map { DayPrice(id: day, price: $0) }
+            entries.compactMap { history.prices[$0.id] }.min().map { DayPrice(id: day, price: $0) }
         }.sorted { $0.id < $1.id }
     }
 
     private func groupedRecordDays(in records: [PriceRecord]) -> [ChartDays] {
         var pricesByDay: [Int: [Decimal: Bool]] = [:]
         for record in records {
-            guard let price = record.comparablePrice else { continue }
+            guard let price = history.prices[record.id] else { continue }
             pricesByDay[record.day, default: [:]][price, default: false] =
                 pricesByDay[record.day]?[price] == true || record.wasPurchased == true
         }

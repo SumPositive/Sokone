@@ -181,6 +181,9 @@ final class PriceRecord {
 
     // 旧記録に数量がある場合も、商品1点分の税込価格で比較する
     var comparablePrice: Decimal? { 0 < quantity ? taxInclusiveUnitPrice : nil }
+
+    // 商品一覧と価格の推移で、買い値に使える購入記録の条件を揃える
+    var hasComparablePurchase: Bool { wasPurchased == true && 0 < quantity }
 }
 
 extension ModelContext {
@@ -197,7 +200,24 @@ extension ModelContext {
         do {
             for record in try fetch(descriptor) { delete(record) }
             delete(product)
-            try save()
+            try saveCatalogChanges([.products, .records])
+        } catch {
+            rollback()
+            throw error
+        }
+    }
+
+    // 店舗・価格記録・前回店舗の参照をまとめて保存し、失敗したらすべて戻す
+    func deleteStore(_ store: Store) throws {
+        let storeID = store.id
+        let lastSelectedStoreID: UUID? = storeID
+        let records = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.storeID == storeID })
+        let products = FetchDescriptor<Product>(predicate: #Predicate { $0.lastSelectedStoreID == lastSelectedStoreID })
+        do {
+            for record in try fetch(records) { delete(record) }
+            for product in try fetch(products) { product.lastSelectedStoreID = nil }
+            delete(store)
+            try saveCatalogChanges([.stores, .records])
         } catch {
             rollback()
             throw error
@@ -222,7 +242,7 @@ extension ModelContext {
     func deletePriceRecord(_ record: PriceRecord) throws {
         delete(record)
         do {
-            try save()
+            try saveCatalogChanges(.records)
         } catch {
             rollback()
             throw error
@@ -286,12 +306,105 @@ struct RecordDay {
     }
 }
 
+// 入力が同じ間は、直前の計算結果を画面内で再利用する
+final class LastComputedValue<Key: Equatable, Value> {
+    private var entry: (key: Key, value: Value)?
+
+    func value(for key: Key, compute: () -> Value) -> Value {
+        if let entry, entry.key == key { return entry.value }
+        let result = compute()
+        entry = (key, result)
+        return result
+    }
+}
+
+struct PriceHistorySnapshot {
+    let id = UUID()
+    let records: [PriceRecord]
+    let prices: [UUID: Decimal]
+    let recordsByDay: [Int: [PriceRecord]]
+
+    init(records: [PriceRecord]) {
+        // JSONの展開は履歴が変わったときに1件につき一度だけ行う
+        let sorted = records.sorted { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }
+        let prices: [UUID: Decimal] = Dictionary(uniqueKeysWithValues: sorted.compactMap { record in
+            record.comparablePrice.map { (record.id, $0) }
+        })
+        self.records = sorted
+        self.prices = prices
+        self.recordsByDay = Dictionary(grouping: sorted, by: \.day).mapValues { records in
+            records.sorted { left, right in
+                switch (prices[left.id], prices[right.id]) {
+                case let (a?, b?) where a != b: return a < b
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return right.createdAt < left.createdAt
+                }
+            }
+        }
+    }
+}
+
+final class PriceHistoryCache {
+    private struct RecordKey: Equatable {
+        let id: UUID
+        let modelID: PersistentIdentifier
+        let storeID: UUID
+        let day: Int
+        let createdAt: Date
+        let quantity: Int
+        let total: Int
+        let result: Data
+        let purchased: Bool?
+    }
+
+    private struct ReferenceKey: Equatable {
+        let snapshotID: UUID
+        let day: Int
+    }
+
+    private let snapshots = LastComputedValue<[RecordKey], PriceHistorySnapshot>()
+    private let references = LastComputedValue<ReferenceKey, PriceTrendReference>()
+    private let throughStats = LastComputedValue<ReferenceKey, PriceStats>()
+    private let beforeStats = LastComputedValue<ReferenceKey, PriceStats>()
+
+    func snapshot(for records: [PriceRecord]) -> PriceHistorySnapshot {
+        // 店舗名やメモだけの変更では価格を再展開しない
+        let key = records.map {
+            RecordKey(id: $0.id, modelID: $0.persistentModelID, storeID: $0.storeID,
+                      day: $0.day, createdAt: $0.createdAt, quantity: $0.quantity,
+                      total: $0.total, result: $0.resultData, purchased: $0.wasPurchased)
+        }
+        return snapshots.value(for: key) { PriceHistorySnapshot(records: records) }
+    }
+
+    func reference(for snapshot: PriceHistorySnapshot, through day: Int) -> PriceTrendReference {
+        references.value(for: ReferenceKey(snapshotID: snapshot.id, day: day)) {
+            PriceTrendReference(snapshot, through: day)
+        }
+    }
+
+    func stats(for snapshot: PriceHistorySnapshot, endingOn day: Int, includingDay: Bool) -> PriceStats {
+        // 当日を含む比較と当日前の比較で、それぞれ直前の集計結果を使う
+        let cache = includingDay ? throughStats : beforeStats
+        return cache.value(for: ReferenceKey(snapshotID: snapshot.id, day: day)) {
+            let start = RecordDay.offset(day, by: -90)
+            let prices = snapshot.records.compactMap { entry -> Decimal? in
+                let withinEnd = includingDay ? entry.day <= day : entry.day < day
+                return start <= entry.day && withinEnd ? snapshot.prices[entry.id] : nil
+            }
+            return PriceStats(prices: prices)
+        }
+    }
+}
+
 // 推移グラフと記録フォームで共通の底値と買いどきの上限
 struct PriceTrendReference {
     enum Verdict {
         case bottom, buyTime, expensive
     }
 
+    let id = UUID()
     let chartRecords: [PriceRecord]
     let bottom: Decimal?
     let buyTimeCeiling: Decimal?
@@ -299,14 +412,14 @@ struct PriceTrendReference {
     private static let purchaseLookbackDays = 90
     private static let maximumPurchases = 5
 
-    init(_ records: [PriceRecord], through day: Int) {
+    init(_ history: PriceHistorySnapshot, through day: Int) {
         var chartRecords: [PriceRecord] = []
         var dayCount = 0
         var bottom: Decimal?
         var purchases: [Decimal] = []
         let purchaseStart = RecordDay.offset(day, by: 1 - Self.purchaseLookbackDays)
-        for record in records.sorted(by: { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }) where record.day <= day {
-            guard let price = record.comparablePrice else { continue }
+        for record in history.records where record.day <= day {
+            guard let price = history.prices[record.id] else { continue }
             // 描画範囲は画面幅で決め、判定の底値は記録がある直近10日分から求める
             if chartRecords.last?.day != record.day { dayCount += 1 }
             chartRecords.append(record)
@@ -345,7 +458,11 @@ struct PriceStats {
     let median: Decimal?
 
     init(_ records: [PriceRecord]) {
-        let prices = records.compactMap(\.comparablePrice).sorted()
+        self.init(prices: records.compactMap(\.comparablePrice))
+    }
+
+    init(prices: [Decimal]) {
+        let prices = prices.sorted()
         minimum = prices.first
         median = 3 <= prices.count ? middlePrice(of: prices) : nil
     }

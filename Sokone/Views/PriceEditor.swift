@@ -3,6 +3,7 @@
 //  仮入力と保存済み記録の編集で同じ価格計算を使う
 //
 
+import Combine
 import SwiftData
 import SwiftUI
 import UIKit
@@ -19,7 +20,7 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private struct RecordComparison {
         let draft: PriceHistoryChart.Comparison
-        let history: [PriceRecord]
+        let history: PriceHistorySnapshot
         let reference: PriceTrendReference
     }
 
@@ -38,10 +39,12 @@ struct PriceEditor<AdditionalContent: View>: View {
     private let additionalContent: () -> AdditionalContent
     // 記録を編集しても、紐づく商品は変更しない
     private let productID: UUID?
+    private let recordID: UUID?
     @State private var storeID: UUID
     @State private var date: Date
     @State private var showingCalendar = false
     @State private var showingStorePicker = false
+    @State private var storeChoices: [CatalogChoice] = []
     @State private var selectedChartDays: [Int] = []
     @State private var input: PriceInput
     @State private var error: String?
@@ -60,6 +63,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var suggestedStoreID: UUID?
     @State private var openedPriceInput = false
     @State private var preserveSuggestedStorePricing = false
+    @State private var historyCache = PriceHistoryCache()
+    @State private var calculationCache = LastComputedValue<PriceCalculationRequest, Result<PriceResult, Error>>()
 
     init(product: Product? = nil, priorStore: Store? = nil, priorRate: Int? = nil, record: PriceRecord? = nil,
          recordsPurchase: Bool = false,
@@ -77,6 +82,13 @@ struct PriceEditor<AdditionalContent: View>: View {
         let wasPurchased = record?.wasPurchased ?? false
         let version = record?.calculationVersion ?? PriceCalculator.currentVersion
         self.productID = productID
+        self.recordID = record?.id
+        // 価格比較では対象商品の記録だけを読み、店舗の集計はシートを開くときに行う
+        if let productID {
+            _records = Query(filter: #Predicate<PriceRecord> { $0.productID == productID })
+        } else {
+            _records = Query(filter: #Predicate<PriceRecord> { _ in false })
+        }
         _storeID = State(initialValue: storeID)
         _date = State(initialValue: date)
         _wasPurchased = State(initialValue: wasPurchased)
@@ -97,10 +109,11 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     // 編集前から参照している項目は、アーカイブ後も履歴から開ける
     private var product: Product? {
-        products.first { $0.id == productID && (!$0.archived || $0.id == record?.productID) }
+        products.first { $0.id == productID && (!$0.archived || recordID != nil) }
     }
     private var store: Store? {
-        guard let item = findStore(storeID), !item.archived || item.id == record?.storeID else { return nil }
+        let originalStoreID = recordID == nil ? nil : initialDraft.storeID
+        guard let item = findStore(storeID), !item.archived || item.id == originalStoreID else { return nil }
         return item
     }
 
@@ -110,23 +123,13 @@ struct PriceEditor<AdditionalContent: View>: View {
         return stores.first { $0.id == id }
             ?? (try? context.fetch(FetchDescriptor<Store>(predicate: #Predicate { $0.id == id })))?.first
     }
-    // 店舗の並び順には全記録を使い、価格比較には対象商品の履歴だけを使う
-    private var productHistory: [PriceRecord] {
-        records.filter { $0.productID == productID && $0.id != record?.id }
+    private var productHistory: PriceHistorySnapshot {
+        historyCache.snapshot(for: records.filter { $0.id != recordID })
     }
 
     private func comparison() -> PriceStats {
-        let comparable = productHistory
-        if record == nil {
-            let comparisonDate = isEstimate && !preparingRecord ? Date.now : date
-            return PriceStats.through(RecordDay.key(comparisonDate), in: comparable)
-        }
-        return PriceStats.before(RecordDay.key(date), in: comparable)
-    }
-    /// 比較中の商品で最も新しい記録（店舗は問わない）
-    private var latestRecord: PriceRecord? {
-        productHistory.filter { $0.comparablePrice != nil }
-            .max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
+        let comparisonDate = isEstimate && !preparingRecord ? Date.now : date
+        return historyCache.stats(for: productHistory, endingOn: RecordDay.key(comparisonDate), includingDay: record == nil)
     }
     private var isEstimate: Bool { record == nil && !recordsPurchase }
 
@@ -137,19 +140,25 @@ struct PriceEditor<AdditionalContent: View>: View {
         isEstimate ? nil : EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
     }
 
+    private var calculation: Result<PriceResult, Error> {
+        let request = PriceCalculationRequest(input: input, version: calculationVersion)
+        return calculationCache.value(for: request) { request.evaluate() }
+    }
+
     private var preview: Result<PriceResult, Error> {
-        Result {
-            let result = try PriceCalculator.calculate(input, version: calculationVersion)
-            // 数量や詳細欄を変更した場合も、保存前に支払額の上限を確認する
-            guard result.total <= PriceEntryLimits.maximumPayment else {
-                throw PriceError.message(PriceEntryLimits.paymentLimitMessage)
-            }
-            return result
+        // 価格欄と比較・保存で計算結果を共有し、保存用の上限チェックだけを加える
+        calculation.flatMap { result in
+            result.total <= PriceEntryLimits.maximumPayment
+                ? .success(result) : .failure(PriceError.message(PriceEntryLimits.paymentLimitMessage))
         }
     }
     private var hasPrice: Bool { !clean(input.mode == .automatic ? input.price : input.directPrice).isEmpty }
+    private var editedRecordExists: Bool {
+        guard let recordID else { return true }
+        return records.contains { $0.id == recordID }
+    }
     // 店舗が分からない場合も「未選択」として保存できる
-    private var canSave: Bool { product != nil && (try? preview.get()) != nil }
+    private var canSave: Bool { editedRecordExists && product != nil && (try? preview.get()) != nil }
 
     private var hasChanges: Bool {
         // 画面を開いた時点の入力と比較し、変更を元に戻したら標準の戻る矢印に戻す
@@ -219,8 +228,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                             VStack(spacing: 2) {
                                 purchaseStatusRow(verdict: comparison.reference.verdict(for: comparison.draft.price))
                                 if !comparison.reference.chartRecords.isEmpty {
-                                    RecentPriceChart(records: comparison.reference.chartRecords,
-                                                     buyTimeCeiling: comparison.reference.buyTimeCeiling,
+                                    RecentPriceChart(history: comparison.history, reference: comparison.reference,
                                                      comparison: comparison.draft) { selectedChartDays = $0 }
                                 }
                             }
@@ -228,7 +236,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                             .listRowSeparator(.hidden)
                             if !comparison.reference.chartRecords.isEmpty {
                                 // フォームで変更した店名やメモを、保存前でもグラフの詳細に反映する
-                                ChartDayDetails(days: selectedChartDays, records: comparison.history, stores: stores,
+                                ChartDayDetails(days: selectedChartDays, history: comparison.history, stores: stores,
                                                 comparison: comparison.draft,
                                                 comparisonStoreName: record.map { _ in store?.name ?? Store.unknownName },
                                                 comparisonMemo: record == nil ? nil : memo) { _, label in
@@ -277,10 +285,19 @@ struct PriceEditor<AdditionalContent: View>: View {
                 }
             }
             .onChange(of: hasPrice) { if hasPrice { didSave = false } }
+            .onChange(of: editedRecordExists) { _, exists in
+                // 店舗と一緒に編集中の記録が削除されたら、保存せず一覧へ戻る
+                if !exists { dismiss() }
+            }
             .onChange(of: comparison?.draft.day) { selectedChartDays = [] }
             .scrollDismissesKeyboard(.interactively)
         }
         .sheet(isPresented: $showingStorePicker) { storePickerSheet }
+        .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
+            if showingStorePicker, !CatalogChanges.inNotification(notification).intersection([.stores, .records]).isEmpty {
+                refreshStoreChoices()
+            }
+        }
         .sensoryFeedback(.success, trigger: celebration)
         .confirmationDialog("この価格記録を削除しますか？", isPresented: $confirmingRecordDeletion,
                             titleVisibility: .visible) {
@@ -332,6 +349,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             // 高さが限られる横向きではシートに切り替える
             .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
             .presentationDetents([.height(410), .large])
+            .opaqueSheetBackground(.systemBackground)
         }
     }
 
@@ -339,6 +357,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         let storeName = store?.name ?? Store.unknownName
         // 店舗名を右端に揃え、行全体で店舗選択シートを開けるようにする
         return Button {
+            refreshStoreChoices()
             showingStorePicker = true
         } label: {
             HStack(spacing: 5) {
@@ -358,15 +377,21 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private var storePickerSheet: some View {
         let selected = store?.id ?? Store.unknownID
-        let choices = Store.choicesByReferenceCount(stores, records: records)
-        return CatalogPicker(title: "店舗", choices: choices, fixedChoice: Store.unknownChoice,
+        return CatalogPicker(title: "店舗", choices: storeChoices, fixedChoice: Store.unknownChoice,
                              selected: selected, selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
                              helpText: storeHelpText, onSelect: selectStore, onCreate: { name in
             let item = Store(name: name)
-            return context.saveNew(item) ? item.id : nil
+            return context.saveNew(item, changes: .stores) ? item.id : nil
         }) { request in
-            StoreEditor(store: stores.first { $0.id == request.choice?.id }, name: request.name) { request.onSave($0.id) }
+            StoreEditor(store: request.choice.flatMap { findStore($0.id) }, name: request.name) { request.onSave($0.id) }
         }
+    }
+
+    private func refreshStoreChoices() {
+        // シートを開くときと保存時にだけ集計し、検索中はこの順序を使う
+        guard let stores = try? context.fetch(FetchDescriptor<Store>()),
+              let records = try? context.fetch(FetchDescriptor<PriceRecord>()) else { return }
+        storeChoices = Store.choicesByReferenceCount(stores, records: records, prioritizeProductCount: true)
     }
 
     // 店舗の探し方と新規記録での初期選択を同じヘルプにまとめる
@@ -384,10 +409,11 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private var estimateSection: some View {
-        Section {
+        let history = productHistory
+        return Section {
             priceInputField
-            if !hasPrice, let latest = latestRecord {
-                PricePair(bottom: comparison().minimum, latest: latest.comparablePrice,
+            if !hasPrice, let latest = history.records.first(where: { history.prices[$0.id] != nil }) {
+                PricePair(bottom: comparison().minimum, latest: history.prices[latest.id],
                           latestNote: "\(RecordDay.label(latest.day)) · \(stores.first { $0.id == latest.storeID }?.name ?? Store.unknownName)")
             }
             if didSave { Label("価格を記録しました", systemImage: "checkmark.circle") }
@@ -403,7 +429,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         let day = RecordDay.key(date)
         return RecordComparison(draft: .init(day: day, price: value.taxInclusiveUnitPrice, wasPurchased: wasPurchased),
                                 history: history,
-                                reference: PriceTrendReference(history, through: day))
+                                reference: historyCache.reference(for: history, through: day))
     }
 
     private func purchaseStatusRow(verdict: PriceTrendReference.Verdict?) -> some View {
@@ -463,7 +489,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         // 記録の入力・編集とも、計算後の税込支払額から同じテンキーを開く
         let sheetTitle: LocalizedStringKey = record == nil ? "今日の価格" : "この日の価格"
         return PriceKeypadField(input: $input, calculationVersion: $calculationVersion,
-                                showsPaymentTotal: true,
+                                paymentTotal: (try? calculation.get())?.total,
                                 paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
                                 sheetTitle: sheetTitle,
                                 amountFont: isEstimate ? .body : .title3.weight(.semibold),
@@ -613,13 +639,19 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private func save() {
-        guard !isEstimate || preparingRecord else { return }
+        guard editedRecordExists, !isEstimate || preparingRecord else { return }
         guard let product else { return }
         let store = store
         let selectedStoreID = store?.id ?? Store.unknownID
         do {
             let result = try preview.get()
             let day = RecordDay.key(date)
+            // メモだけの更新は、商品や店舗の件数・並び順に影響しない
+            let affectsCatalog = record.map { current in
+                current.day != day || current.storeID != selectedStoreID
+                    || (current.wasPurchased == true) != wasPurchased
+                    || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
+            } ?? true
             let savedRecord: PriceRecord
             if let record {
                 let encodedInput = try JSONEncoder().encode(input.selectedInput)
@@ -649,7 +681,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             // 確認しただけの価格は購入回数に含めない
             savedRecord.wasPurchased = wasPurchased
             savedRecord.memo = PriceRecord.normalizedMemo(memo)
-            try context.save()
+            try context.saveCatalogChanges(affectsCatalog ? .records : [])
             if record == nil {
                 // 手動の選択と、候補がつかず未選択で保存した記録を学習に使う
                 let countsAsVote = selectedStoreManually || (selectedStoreID == Store.unknownID && suggestedStoreID == nil)

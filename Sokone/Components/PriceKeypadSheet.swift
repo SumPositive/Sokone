@@ -8,7 +8,7 @@ import SwiftUI
 struct PriceKeypadField: View {
     @Binding var input: PriceInput
     @Binding var calculationVersion: Int
-    var showsPaymentTotal = false
+    let paymentTotal: Decimal?
     // 仮入力と買い値の記録で、同じ支払額欄にそれぞれの画面名を使う
     var paymentTitle: LocalizedStringKey = "今日の価格（支払額）"
     var sheetTitle: LocalizedStringKey = "今日の価格"
@@ -26,20 +26,10 @@ struct PriceKeypadField: View {
     private var opensExpanded: Bool { UIScreen.main.bounds.height <= 700 || dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
-        let direct = input.mode == .direct
-        let enteredAmount = direct ? input.directPrice : input.price
-        let title: LocalizedStringKey
-        let amount: String?
-        if showsPaymentTotal {
-            // 比較画面では値札の金額ではなく、計算後の税込支払額を表示する
-            title = paymentTitle
-            amount = (try? PriceCalculator.calculate(input, version: calculationVersion)).map { yen($0.total) }
-        } else {
-            title = direct ? "支払額（税込）" : "表示価格（\(input.tax.rawValue)）"
-            amount = priceInput(enteredAmount).map { yen($0) }
-        }
+        // 記録フォームで計算した税込支払額をそのまま使う
+        let amount = paymentTotal.map(yen)
         return Button(action: openSheet) {
-            LabeledContent(title) {
+            LabeledContent(paymentTitle) {
                 if let amount {
                     decimalText(amount)
                         .font(amountFont)
@@ -99,7 +89,7 @@ struct PriceKeypadField: View {
     private var initialSheetInput: PriceInput {
         // 入力済みの金額は入力時の税区分で開き、新しい入力に共通設定を使う
         var draft = input
-        if showsPaymentTotal && clean(draft.price).isEmpty { draft.tax = preferredTaxBasis }
+        if clean(draft.price).isEmpty { draft.tax = preferredTaxBasis }
         return draft
     }
 }
@@ -266,6 +256,7 @@ private struct PriceKeypadSheet: View {
     @State private var dropTarget: Field?
     @State private var showingHelp = false
     @State private var paymentNotesHeight: CGFloat = 0
+    @State private var calculationCache = LastComputedValue<PriceCalculationRequest, Result<PriceResult, Error>>()
     private let title: LocalizedStringKey
     let onConfirm: (PriceInput) -> Void
 
@@ -335,10 +326,10 @@ private struct PriceKeypadSheet: View {
     }
 
     private var calculation: Result<PriceResult, Error> {
-        Result {
-            if let rateError { throw PriceError.message(rateError) }
-            return try PriceCalculator.calculate(calculationInput)
-        }
+        if let rateError { return .failure(PriceError.message(rateError)) }
+        // 税額、値引額、実質価格と入力チェックで同じ計算結果を使う
+        let request = PriceCalculationRequest(input: calculationInput)
+        return calculationCache.value(for: request) { request.evaluate() }
     }
 
     var body: some View {
@@ -384,7 +375,7 @@ private struct PriceKeypadSheet: View {
             }
         }
         // 背後の画面を透過させず、入力欄と数値を読みやすくする
-        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .opaqueSheetBackground()
         .sheet(isPresented: $showingHelp) {
             // ヘルプを閉じたあとも、入力値と選択中の欄を維持する
             HelpTextSheet(text: """

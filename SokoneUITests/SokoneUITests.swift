@@ -24,7 +24,7 @@ final class SokoneUITests: XCTestCase {
         snapshot("02CoffeePriceHistory")
 
         // 過去の底値578円と買いどき上限618円の間にある税込価格を入力する
-        app.buttons["今日の価格を比較して記録する"].tap()
+        app.buttons["今日の価格を記録する"].tap()
         let total = app.buttons["実質価格（税込）"]
         XCTAssertTrue(total.waitForExistence(timeout: 15))
         total.tap()

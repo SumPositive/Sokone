@@ -1,5 +1,6 @@
 // 商品に付いているタグとタグマスターをまとめて編集する
 
+import Combine
 import SwiftData
 import SwiftUI
 
@@ -75,67 +76,121 @@ struct TagManagementSheet: View {
     var onEdit: (ProductTagEdit) -> Void = { _ in }
 
     private enum Page: Hashable {
-        case add
         case edit(String)
+        case help
     }
 
     @State private var path: [Page] = []
-
-    private var tags: [CatalogTag] {
-        catalogTags(products, including: registeredTags.map(\.name) + draftNames)
-    }
+    @State private var sheetHeight = CatalogSheetHeight()
+    @State private var tags: [CatalogTag] = []
 
     var body: some View {
         let tags = tags
         NavigationStack(path: $path) {
-            List {
-                if tags.isEmpty {
-                    Text("タグがありません").foregroundStyle(.secondary)
-                } else {
-                    Section {
-                        // 並べ替えに使った件数をそのまま表示する
-                        ForEach(tags) { tag in
-                            NavigationLink(value: Page.edit(tag.name)) {
-                                HStack {
-                                    Text(tag.name)
-                                    Spacer()
-                                    Text("\(tag.productCount)")
-                                        .monospacedDigit().foregroundStyle(.secondary)
-                                        .accessibilityLabel("\(tag.productCount)件の商品")
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("タグ名の右に、タグが付いている商品の件数を表示します")
-                    } footer: {
-                        if ProductTagLimit.maximum <= tags.count { Text(ProductTagLimit.message) }
+            ScrollView {
+                tagList(tags)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        sheetHeight.listHeight = height
+                        if path.isEmpty { sheetHeight.fitList() }
                     }
-                }
             }
-            .navigationTitle("タグを編集")
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                if path.isEmpty { sheetHeight.measureListViewport(size) }
+            }
+            .navigationTitle("タグ編集")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { path.append(.add) } label: { Label("タグを追加", systemImage: "plus").labelStyle(.iconOnly) }
-                        .disabled(ProductTagLimit.maximum <= tags.count)
+                ToolbarItem(placement: .principal) {
+                    // 商品編集と同じアイコンをタイトルの左に置き、右にヘルプを置く
+                    HStack(spacing: 4) {
+                        Label("タグ編集", systemImage: "square.and.pencil")
+                            .labelStyle(.titleAndIcon)
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Button { path.append(.help) } label: {
+                            Image(systemName: "questionmark.circle")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("タグ編集のヘルプ")
+                    }
                 }
             }
             .navigationDestination(for: Page.self) { page in
                 switch page {
-                case .add:
-                    TagNameEditor(name: nil, productCount: 0, onSave: addTag)
                 case .edit(let name):
                     TagNameEditor(name: name, productCount: productsUsing(name).count,
                                   onSave: { try renameTag(name, to: $0) }, onDelete: { try deleteTag(name) })
+                case .help:
+                    helpPage
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
+        .opaqueSheetBackground()
         .presentationDragIndicator(.visible)
-        .presentationContentInteraction(.resizes)
+        .presentationContentInteraction(.scrolls)
+        .onAppear(perform: refreshTags)
+        .onChange(of: draftNames) { refreshTags() }
+        .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
+            if !CatalogChanges.inNotification(notification).intersection([.products, .tags]).isEmpty { refreshTags() }
+        }
+        .onChange(of: path) { _, pages in
+            // 詳細の入力欄にはミドルの高さを確保し、一覧に戻れば実測した高さに戻す
+            if pages.isEmpty {
+                sheetHeight.returnToList()
+            } else if case .edit? = pages.last {
+                sheetHeight.expandForEditing()
+            }
+        }
+    }
+
+    private func refreshTags() {
+        // 一覧をスクロールしても件数の集計を繰り返さない
+        if let catalog = try? context.fetchCatalogTags(including: draftNames) { tags = catalog }
+    }
+
+    private func tagList(_ tags: [CatalogTag]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // 店舗一覧と同じように、全行を並べた内容の高さを測る
+            VStack(spacing: 0) {
+                if tags.isEmpty {
+                    Text("タグがありません").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                ForEach(tags) { tag in
+                    NavigationLink(value: Page.edit(tag.name)) {
+                        HStack(spacing: 8) {
+                            Text(tag.name).oneLineName()
+                            Spacer()
+                            Text("\(tag.productCount)")
+                                .monospacedDigit().foregroundStyle(.secondary)
+                                .accessibilityLabel("\(tag.productCount)件の商品")
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if tag.id != tags.last?.id { Divider() }
+                }
+            }
+            .padding(.horizontal, 16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+            if ProductTagLimit.maximum <= tags.count {
+                Text(ProductTagLimit.message).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private func productsUsing(_ tag: String) -> [Product] {
@@ -143,16 +198,25 @@ struct TagManagementSheet: View {
         return products.filter { $0.tags.contains { searchKey($0) == key } }
     }
 
-    private func addTag(_ name: String) throws {
-        let existing = try ProductTagLimit.savedKeys(in: context).union(draftNames.map(searchKey))
-        guard !existing.contains(searchKey(name)) else {
-            throw TagManagementError.duplicateName
+    private var helpPage: some View {
+        ScrollView {
+            Text("""
+                **タグ名の右の数字**
+                そのタグが付いている商品の件数です。アーカイブ済みの商品も含め、件数が多い順に並べています。
+
+                **タグを変更・削除する**
+                一覧でタグをタップすると名前の変更や削除ができます。削除すると、商品からもそのタグが外れます。
+
+                **タグを追加する**
+                商品編集のタグ欄で名前を入力し、検索欄の右にある「＋」をタップして保存します。
+                """)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
         }
-        guard ProductTagLimit.allowsAdding([name], to: existing) else {
-            throw TagManagementError.limitReached
-        }
-        context.insert(ProductTag(name: name))
-        try saveChanges()
+        .navigationTitle("タグ編集のヘルプ")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func renameTag(_ oldName: String, to newName: String) throws {
@@ -199,7 +263,7 @@ struct TagManagementSheet: View {
     }
 
     private func saveChanges() throws {
-        do { try context.save() } catch {
+        do { try context.saveCatalogChanges(.tags) } catch {
             context.rollback()
             throw TagManagementError.saveFailed
         }
@@ -207,12 +271,10 @@ struct TagManagementSheet: View {
 }
 
 private enum TagManagementError: LocalizedError {
-    case duplicateName, limitReached, saveFailed
+    case saveFailed
 
     var errorDescription: String? {
         switch self {
-        case .duplicateName: "同名のタグが登録されています"
-        case .limitReached: ProductTagLimit.message
         case .saveFailed: "タグの変更を保存できませんでした"
         }
     }
@@ -220,20 +282,20 @@ private enum TagManagementError: LocalizedError {
 
 private struct TagNameEditor: View {
     @Environment(\.dismiss) private var dismiss
-    let name: String?
+    let name: String
     let productCount: Int
     let onSave: (String) throws -> Void
-    var onDelete: (() throws -> Void)? = nil
+    let onDelete: () throws -> Void
     @State private var input: String
     @State private var confirmingDelete = false
     @State private var errorMessage: String?
 
-    init(name: String?, productCount: Int, onSave: @escaping (String) throws -> Void, onDelete: (() throws -> Void)? = nil) {
+    init(name: String, productCount: Int, onSave: @escaping (String) throws -> Void, onDelete: @escaping () throws -> Void) {
         self.name = name
         self.productCount = productCount
         self.onSave = onSave
         self.onDelete = onDelete
-        _input = State(initialValue: name ?? "")
+        _input = State(initialValue: name)
     }
 
     private var canSave: Bool {
@@ -249,24 +311,22 @@ private struct TagNameEditor: View {
                     .submitLabel(.done)
                     .onSubmit(save)
             } footer: {
-                Text(name == nil ? "タグ名は1〜16文字で入力してください" : "名前を変えると、このタグが付いている商品にも反映されます。同名のタグがあれば1つにまとまります。")
+                Text("名前を変えると、このタグが付いている商品にも反映されます。同名のタグがあれば1つにまとまります。")
             }
-            if onDelete != nil {
-                Section {
-                    Button(role: .destructive) {
-                        confirmingDelete = true
-                    } label: {
-                        Label("このタグを削除", systemImage: "trash")
-                    }
+            Section {
+                Button(role: .destructive) {
+                    confirmingDelete = true
+                } label: {
+                    Label("このタグを削除", systemImage: "trash")
                 }
             }
             if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
         }
-        .navigationTitle(name == nil ? "タグを追加" : "タグ名を変更")
+        .navigationTitle("タグ名を変更")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(name == nil ? "追加" : "変更", action: save).disabled(!canSave)
+                Button("変更", action: save).disabled(!canSave)
             }
         }
         .alert("このタグを削除しますか？", isPresented: $confirmingDelete) {
@@ -286,7 +346,6 @@ private struct TagNameEditor: View {
     }
 
     private func delete() {
-        guard let onDelete else { return }
         do {
             try onDelete()
             dismiss()
