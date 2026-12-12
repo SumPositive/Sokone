@@ -312,7 +312,6 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private var datePicker: some View {
-        let dateLocale = RecordDay.gregorianLocale(locale)
         // 記録一覧と日付の書式を揃え、月日をアクセント色で表示する
         let dateText = RecordDateText(date: date, monthDayFont: .title3, secondaryFont: .footnote,
                                       monthDayColor: .accentColor)
@@ -336,21 +335,39 @@ struct PriceEditor<AdditionalContent: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel("日付")
         .accessibilityValue(dateText.plainText)
-        .popover(isPresented: $showingCalendar) {
+        .sheet(isPresented: $showingCalendar) {
+            calendarSheet
+        }
+    }
+
+    private var calendarSheet: some View {
+        NavigationStack {
             ScrollView {
-                RecordDateCalendar(date: date, locale: dateLocale) { selected in
+                RecordDateCalendar(date: date, locale: RecordDay.gregorianLocale(locale)) { selected in
+                    // 日をタップすると確定し、シートを閉じる
                     date = selected
                     showingCalendar = false
                 }
+                .frame(maxWidth: 350)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
-                .padding(12)
             }
-            .frame(idealWidth: 350, idealHeight: 390)
-            // 高さが限られる横向きではシートに切り替える
-            .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
-            .presentationDetents([.height(410), .large])
-            .opaqueSheetBackground(.systemBackground)
+            .navigationTitle("日付")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showingCalendar = false } label: {
+                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                }
+            }
         }
+        // 詰めた行間に合わせて、6週分が収まるシート高にする
+        .presentationDetents([.height(456), .large])
+        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
+        .opaqueSheetBackground(.systemBackground)
     }
 
     private var storePickerRow: some View {
@@ -737,60 +754,223 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 }
 
-// 選択中の日を押し直したときも、日付を確定して閉じるカレンダー
-private struct RecordDateCalendar: UIViewRepresentable {
+// 月初と月末の週を、前月・翌月の日付も含めて表示する
+private struct RecordDateCalendar: View {
     let date: Date
     let locale: Locale
     let onSelect: (Date) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var firstWeekday = Calendar.autoupdatingCurrent.firstWeekday
+    @State private var visibleMonth: Date
+    @State private var choosingMonth = false
+    @State private var monthSlideEdge: Edge = .trailing
+    @ScaledMetric(relativeTo: .body) private var dayHeight: CGFloat = 40
+
+    init(date: Date, locale: Locale, onSelect: @escaping (Date) -> Void) {
+        self.date = date
+        self.locale = locale
+        self.onSelect = onSelect
+        _visibleMonth = State(initialValue: RecordDay.calendar.dateInterval(of: .month, for: date)?.start ?? date)
     }
 
-    func makeUIView(context: Context) -> UICalendarView {
-        let view = UICalendarView()
-        view.locale = locale
-        view.calendar = RecordDay.calendar
-        let components = RecordDay.calendar.dateComponents([.year, .month, .day], from: date)
-        // 複数選択用の通知を使い、選択中の日のタップも拾う
-        let selection = UICalendarSelectionMultiDate(delegate: context.coordinator)
-        view.selectionBehavior = selection
-        selection.setSelectedDates([components], animated: false)
-        view.setVisibleDateComponents(components, animated: false)
-        return view
+    private var calendar: Calendar {
+        var calendar = RecordDay.calendar
+        calendar.locale = locale
+        // 西暦のまま、週の開始曜日をiOSの設定に合わせる
+        calendar.firstWeekday = firstWeekday
+        return calendar
     }
 
-    func updateUIView(_ view: UICalendarView, context: Context) {
-        context.coordinator.onSelect = onSelect
+    private var days: [Date] {
+        guard let month = calendar.dateInterval(of: .month, for: visibleMonth),
+              let dayCount = calendar.range(of: .day, in: .month, for: visibleMonth)?.count else { return [] }
+        let weekday = calendar.component(.weekday, from: month.start)
+        let leading = (weekday - calendar.firstWeekday + 7) % 7
+        let weekCount = (leading + dayCount + 6) / 7
+        return (0..<(weekCount * 7)).compactMap { index in
+            calendar.date(byAdding: .day, value: index - leading, to: month.start)
+        }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UICalendarView, context: Context) -> CGSize? {
-        // iPad でも1か月分の幅に収め、行数に応じて高さを決める
-        let width = min(proposal.width ?? 350, 380)
-        let fitting = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
-        let height = uiView.systemLayoutSizeFitting(fitting, withHorizontalFittingPriority: .required,
-                                                   verticalFittingPriority: .fittingSizeLevel).height
-        return CGSize(width: width, height: height)
+    var body: some View {
+        VStack(spacing: 4) {
+            monthHeader
+            if choosingMonth {
+                monthChoices
+            } else {
+                weekdayHeader
+                ZStack(alignment: .top) {
+                    dayGrid
+                        .id(visibleMonth)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: monthSlideEdge),
+                            removal: .move(edge: monthSlideEdge == .trailing ? .leading : .trailing)
+                        ))
+                }
+                // 月ごとの週数にかかわらず、6週分の高さを確保する
+                .frame(maxWidth: .infinity, minHeight: dayHeight * 6, alignment: .top)
+                .clipped()
+                .contentShape(Rectangle())
+                .simultaneousGesture(monthSwipe)
+            }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // iOSの設定から戻ったときに、開いているカレンダーにも反映する
+            if phase == .active {
+                firstWeekday = Calendar.autoupdatingCurrent.firstWeekday
+            }
+        }
     }
 
-    final class Coordinator: NSObject, UICalendarSelectionMultiDateDelegate {
-        var onSelect: (Date) -> Void
+    private var calendarColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
+    }
 
-        init(onSelect: @escaping (Date) -> Void) {
-            self.onSelect = onSelect
+    private var weekdayHeader: some View {
+        let labels = calendar.veryShortStandaloneWeekdaySymbols
+        let start = calendar.firstWeekday - 1
+        // 表示順を開始曜日に合わせ、色は元の曜日番号で決める
+        let indices = labels.indices.map { (start + $0) % labels.count }
+        return LazyVGrid(columns: calendarColumns, spacing: 0) {
+            ForEach(indices, id: \.self) { index in
+                Text(labels[index])
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(weekdayColor(for: index))
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .accessibilityHidden(true)
+            }
         }
+    }
 
-        func multiDateSelection(_ selection: UICalendarSelectionMultiDate, didSelectDate components: DateComponents) {
-            confirm(components)
+    // 日曜は赤、土曜は青、平日は控えめな色で表示する
+    private func weekdayColor(for index: Int) -> Color {
+        switch index {
+        case 0: .red
+        case 6: .blue
+        default: .secondary
         }
+    }
 
-        func multiDateSelection(_ selection: UICalendarSelectionMultiDate, didDeselectDate components: DateComponents) {
-            confirm(components)
+    private var dayGrid: some View {
+        LazyVGrid(columns: calendarColumns, spacing: 0) {
+            ForEach(days, id: \.self) { day in
+                dayButton(day)
+            }
         }
+    }
 
-        private func confirm(_ components: DateComponents) {
-            guard let date = RecordDay.calendar.date(from: components) else { return }
-            onSelect(date)
+    // 横方向のスワイプで月を切り替え、縦方向はスクロールに使う
+    private var monthSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let horizontal = value.translation.width
+                let vertical = value.translation.height
+                guard 32 <= abs(horizontal), abs(vertical) < abs(horizontal) else { return }
+                moveCalendar(by: horizontal < 0 ? 1 : -1)
+            }
+    }
+
+    // 月タイトルから同じ年の月を選び、矢印で年も切り替えられる
+    private var monthHeader: some View {
+        HStack(spacing: 0) {
+            Button {
+                choosingMonth.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(visibleMonth.formatted(choosingMonth ? format.year() : format.year().month(.wide)))
+                        .fontWeight(.semibold)
+                    Image(systemName: choosingMonth ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(choosingMonth ? Text("日付の一覧に戻る") : Text("年と月を変更する"))
+
+            Spacer(minLength: 8)
+
+            monthNavigationButton(-1, icon: "chevron.backward", label: choosingMonth ? Text("前年") : Text("前月"))
+            monthNavigationButton(1, icon: "chevron.forward", label: choosingMonth ? Text("翌年") : Text("翌月"))
         }
+    }
+
+    private func monthNavigationButton(_ offset: Int, icon: String, label: Text) -> some View {
+        Button {
+            moveCalendar(by: offset)
+        } label: {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // スワイプと矢印で同じ月送りを使い、月選択中の矢印は年を切り替える
+    private func moveCalendar(by offset: Int) {
+        let component: Calendar.Component = choosingMonth ? .year : .month
+        guard let target = calendar.date(byAdding: component, value: offset, to: visibleMonth) else { return }
+        // 曜日見出しを固定し、日付部分だけを月送りの方向へスライドさせる
+        monthSlideEdge = offset < 0 ? .leading : .trailing
+        withAnimation(!choosingMonth && !reduceMotion ? .easeInOut(duration: 0.25) : nil) {
+            visibleMonth = target
+        }
+    }
+
+    private var monthChoices: some View {
+        let year = calendar.dateComponents([.era, .year], from: visibleMonth)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
+            ForEach(1...12, id: \.self) { month in
+                let components = DateComponents(era: year.era, year: year.year, month: month, day: 1)
+                if let target = calendar.date(from: components) {
+                    Button {
+                        visibleMonth = target
+                        choosingMonth = false
+                    } label: {
+                        Text(target.formatted(format.month(.abbreviated)))
+                            .frame(maxWidth: .infinity, minHeight: max(44, dayHeight))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func dayButton(_ day: Date) -> some View {
+        let selected = calendar.isDate(day, inSameDayAs: date)
+        let inMonth = calendar.isDate(day, equalTo: visibleMonth, toGranularity: .month)
+        let highlighted = selected || (inMonth && calendar.isDateInToday(day))
+        let color: Color = highlighted ? .accentColor : (inMonth ? .primary : .secondary)
+        // セルは太字の数字だけにし、読み上げでは年月日と曜日を伝える
+        let dayNumber = calendar.component(.day, from: day)
+        return Button {
+            onSelect(day)
+        } label: {
+            Text(dayNumber.formatted(.number.locale(locale)))
+                .bold()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: dayHeight)
+                .background {
+                    if selected {
+                        Circle().inset(by: 4).fill(Color.accentColor.opacity(0.14))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(day.formatted(format.year().month(.wide).day().weekday(.wide)))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var format: Date.FormatStyle {
+        Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
     }
 }

@@ -29,7 +29,8 @@ final class SokoneUITests: XCTestCase {
         XCTAssertTrue(total.waitForExistence(timeout: 15))
         total.tap()
         for digit in ["6", "0", "8"] { app.buttons[digit].tap() }
-        app.buttons["完了"].tap()
+        // 実質価格から「次へ」で入力を確定して記録画面に戻る
+        app.buttons["次へ"].tap()
 
         XCTAssertTrue(app.navigationBars["新しい記録"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["買いどき"].waitForExistence(timeout: 10))

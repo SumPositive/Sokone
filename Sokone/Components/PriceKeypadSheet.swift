@@ -5,6 +5,12 @@
 
 import SwiftUI
 
+// スワイプで閉じた場合も、シートの最後の入力を閉じた後に反映する
+private final class PriceKeypadSession {
+    var initialTax: TaxBasis?
+    var confirmedInput: PriceInput?
+}
+
 struct PriceKeypadField: View {
     @Binding var input: PriceInput
     @Binding var calculationVersion: Int
@@ -21,6 +27,7 @@ struct PriceKeypadField: View {
     @State private var showing = false
     @State private var checkedInitialPresentation = false
     @State private var keypadDetent: PresentationDetent = .custom(PriceKeypadLayout.self)
+    @State private var sheetSession = PriceKeypadSession()
 
     // 小さい画面や大きな文字設定では、入力欄を優先して最初から最大まで開く
     private var opensExpanded: Bool { UIScreen.main.bounds.height <= 700 || dynamicTypeSize.isAccessibilitySize }
@@ -58,18 +65,9 @@ struct PriceKeypadField: View {
                 .accessibilityHidden(true)
             }
         }
-        .sheet(isPresented: $showing) {
-            let initial = initialSheetInput
-            PriceKeypadSheet(input: initial, calculationVersion: calculationVersion, title: sheetTitle) { draft in
-                // 税区分は全商品で共有する
-                if draft.mode == .automatic && draft.tax != initial.tax {
-                    preferredTaxBasis = draft.tax
-                }
-                // このシートで確定した価格は、比較と保存でも同じ計算方式を使う
-                calculationVersion = PriceCalculator.currentVersion
-                input = draft
-                showing = false
-                onConfirm()
+        .sheet(isPresented: $showing, onDismiss: applySheetInput) {
+            PriceKeypadSheet(input: initialSheetInput, calculationVersion: calculationVersion, title: sheetTitle) { draft in
+                sheetSession.confirmedInput = draft
             }
             .presentationDetents(opensExpanded ? [.large] : [.custom(PriceKeypadLayout.self), .large],
                                  selection: $keypadDetent)
@@ -83,7 +81,21 @@ struct PriceKeypadField: View {
         onOpen()
         checkedInitialPresentation = true
         keypadDetent = opensExpanded ? .large : .custom(PriceKeypadLayout.self)
+        sheetSession.initialTax = initialSheetInput.tax
+        sheetSession.confirmedInput = nil
         showing = true
+    }
+
+    private func applySheetInput() {
+        guard let draft = sheetSession.confirmedInput else { return }
+        sheetSession.confirmedInput = nil
+        // シートの閉じ方にかかわらず、同じ税区分と計算方式でフォームに反映する
+        if draft.mode == .automatic && draft.tax != sheetSession.initialTax {
+            preferredTaxBasis = draft.tax
+        }
+        calculationVersion = PriceCalculator.currentVersion
+        input = draft
+        onConfirm()
     }
 
     private var initialSheetInput: PriceInput {
@@ -258,10 +270,10 @@ private struct PriceKeypadSheet: View {
     @State private var paymentNotesHeight: CGFloat = 0
     @State private var calculationCache = LastComputedValue<PriceCalculationRequest, Result<PriceResult, Error>>()
     private let title: LocalizedStringKey
-    let onConfirm: (PriceInput) -> Void
+    let onDraftChange: (PriceInput?) -> Void
 
-    init(input: PriceInput, calculationVersion: Int, title: LocalizedStringKey, onConfirm: @escaping (PriceInput) -> Void) {
-        // 呼び出し元の見出しを使い、キャンセル時は元の入力を残す
+    init(input: PriceInput, calculationVersion: Int, title: LocalizedStringKey, onDraftChange: @escaping (PriceInput?) -> Void) {
+        // 入力中はシート内で編集し、閉じてから呼び出し元へ反映する
         var draft = input
         draft.updateCalculationRules(from: calculationVersion)
         draft.taxOverride = nil
@@ -269,7 +281,7 @@ private struct PriceKeypadSheet: View {
         _taxRateInput = State(initialValue: input.mode == .direct ? "" : String(input.rate))
         _selected = State(initialValue: input.mode == .direct ? .payment : .price)
         self.title = title
-        self.onConfirm = onConfirm
+        self.onDraftChange = onDraftChange
     }
 
     private var calculationRows: [Field] {
@@ -315,7 +327,7 @@ private struct PriceKeypadSheet: View {
 
     private var calculationInput: PriceInput {
         var input = draft
-        // 小数点まで入力した状態で完了しても、その前の金額で計算・保存する
+        // 小数点まで入力した状態で閉じても、その前の金額で計算・保存する
         if input.price.last == "." { input.price.removeLast() }
         if input.directPrice.last == "." { input.directPrice.removeLast() }
         if let taxRate { input.rate = taxRate }
@@ -333,6 +345,7 @@ private struct PriceKeypadSheet: View {
     }
 
     var body: some View {
+        let confirmableInput = canConfirm ? calculationInput : nil
         NavigationStack {
             GeometryReader { geometry in
                 let height = rowHeight(in: geometry.size.height)
@@ -347,7 +360,12 @@ private struct PriceKeypadSheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: closeSheet) {
+                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                    .disabled(confirmableInput == nil)
+                }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 2) {
                         Text("今日の価格")
@@ -367,20 +385,17 @@ private struct PriceKeypadSheet: View {
                         .accessibilityLabel("価格入力のヘルプ")
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完了", action: confirm)
-                        .fontWeight(.semibold)
-                        .disabled(!canConfirm)
-                }
             }
         }
+        .interactiveDismissDisabled(confirmableInput == nil)
+        .onChange(of: confirmableInput, initial: true) { _, draft in onDraftChange(draft) }
         // 背後の画面を透過させず、入力欄と数値を読みやすくする
         .opaqueSheetBackground()
         .sheet(isPresented: $showingHelp) {
             // ヘルプを閉じたあとも、入力値と選択中の欄を維持する
             HelpTextSheet(text: """
                 **入力手順**
-                表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で表示順に入力欄を切り替え、「完了」で比較画面に反映します。
+                表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。実質価格で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
 
                 **計算順**
                 値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
@@ -424,7 +439,7 @@ private struct PriceKeypadSheet: View {
 
     private func priceKeypad(rowHeight: CGFloat) -> some View {
         NumericKeypad(decimalKeyEnabled: acceptsDecimal && (replace || !value(for: selected).contains(".")),
-                      trailingKey: .next(disabled: false),
+                      trailingKey: .next(disabled: selected == .payment && !canConfirm),
                       onClear: clearSelectedField,
                       fixedKeyHeight: rowHeight,
                       keySpacing: PriceKeypadLayout.keypadSpacing,
@@ -773,13 +788,18 @@ private struct PriceKeypadSheet: View {
     private func next() {
         let order = fields
         guard let index = order.firstIndex(of: selected) else { return }
-        // 支払額まで進んだら表示価格に戻る
-        select(order[(index + 1) % order.count])
+        // 実質価格まで進んだら、下矢印と同じ処理でシートを閉じる
+        if index == order.count - 1 {
+            closeSheet()
+        } else {
+            select(order[index + 1])
+        }
     }
 
-    private func confirm() {
+    private func closeSheet() {
         guard canConfirm else { return }
-        onConfirm(calculationInput)
+        onDraftChange(calculationInput)
+        dismiss()
     }
 
     private func clearSelectedField() {
