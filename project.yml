@@ -65,6 +65,17 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.azukid.sokone.uitests
         GENERATE_INFOPLIST_FILE: YES
+  SokoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - SokoneTests
+    dependencies:
+      - target: Sokone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.azukid.sokone.tests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Sokone:
     build:
@@ -74,6 +85,7 @@ schemes:
       config: Debug
     test:
       targets:
+        - SokoneTests
         - SokoneUITests
     archive:
       config: Release

@@ -186,16 +186,61 @@ final class PriceRecord {
     var hasComparablePurchase: Bool { wasPurchased == true && 0 < quantity }
 }
 
+// 一覧に影響する保存だけ、変更したデータの種類を画面に伝える
+struct CatalogChanges: OptionSet {
+    let rawValue: Int
+    static let products = Self(rawValue: 1)
+    static let tags = Self(rawValue: 2)
+    static let stores = Self(rawValue: 4)
+    static let records = Self(rawValue: 8)
+    static let all: Self = [.products, .tags, .stores, .records]
+    static let didSave = Notification.Name("catalogDidSave")
+
+    static func inNotification(_ notification: Notification) -> Self {
+        notification.userInfo?["changes"] as? Self ?? []
+    }
+}
+
+// 変更前の値を保持し、保存失敗時に画面が参照中のモデルにも書き戻す
+struct CatalogMutation {
+    private var restorations: [() -> Void] = []
+
+    mutating func preserve(_ restore: @escaping () -> Void) {
+        restorations.append(restore)
+    }
+
+    mutating func preserve<Model: AnyObject, Value>(_ model: Model, _ keyPath: ReferenceWritableKeyPath<Model, Value>) {
+        let previousValue = model[keyPath: keyPath]
+        preserve { model[keyPath: keyPath] = previousValue }
+    }
+
+    fileprivate func restoreValues() {
+        for restore in restorations.reversed() { restore() }
+    }
+}
+
 extension ModelContext {
+    func saveCatalogChanges(_ changes: CatalogChanges,
+                            persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
+        // 保存に成功した変更だけを一覧へ通知する
+        try persist(self)
+        if !changes.isEmpty {
+            NotificationCenter.default.post(name: CatalogChanges.didSave, object: self, userInfo: ["changes": changes])
+        }
+    }
+
     // 複数の変更を一度に保存し、処理の途中で失敗した場合もまとめて戻す
     func performCatalogMutation<T>(_ changes: CatalogChanges,
                                    persist: (ModelContext) throws -> Void = { try $0.save() },
-                                   _ mutate: () throws -> T) throws -> T {
+                                   _ mutate: (inout CatalogMutation) throws -> T) throws -> T {
+        var mutation = CatalogMutation()
         do {
-            let value = try mutate()
+            let value = try mutate(&mutation)
             try saveCatalogChanges(changes, persist: persist)
             return value
         } catch {
+            // 値を先に戻し、SwiftDataには追加と削除の取り消しを任せる
+            mutation.restoreValues()
             rollback()
             throw error
         }
@@ -219,7 +264,7 @@ extension ModelContext {
     func deleteProduct(_ product: Product, persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
         let productID = product.id
         let descriptor = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.productID == productID })
-        try performCatalogMutation([.products, .records], persist: persist) {
+        try performCatalogMutation([.products, .records], persist: persist) { _ in
             for record in try fetch(descriptor) { delete(record) }
             delete(product)
         }
@@ -231,9 +276,12 @@ extension ModelContext {
         let lastSelectedStoreID: UUID? = storeID
         let records = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.storeID == storeID })
         let products = FetchDescriptor<Product>(predicate: #Predicate { $0.lastSelectedStoreID == lastSelectedStoreID })
-        try performCatalogMutation([.stores, .records], persist: persist) {
+        try performCatalogMutation([.stores, .records], persist: persist) { mutation in
             for record in try fetch(records) { delete(record) }
-            for product in try fetch(products) { product.lastSelectedStoreID = nil }
+            for product in try fetch(products) {
+                mutation.preserve(product, \.lastSelectedStoreID)
+                product.lastSelectedStoreID = nil
+            }
             delete(store)
         }
     }
@@ -254,7 +302,7 @@ extension ModelContext {
 
     // 記録の削除を保存できなければ、一覧と編集画面のどちらでも取り消す
     func deletePriceRecord(_ record: PriceRecord) throws {
-        try performCatalogMutation(.records) {
+        try performCatalogMutation(.records) { _ in
             delete(record)
         }
     }

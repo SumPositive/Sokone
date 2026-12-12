@@ -42,6 +42,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "17CDB06F876A59FB1CE8E3A2"
+               BuildableName = "SokoneTests.xctest"
+               BlueprintName = "SokoneTests"
+               ReferencedContainer = "container:Sokone.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "95D414936ECAFCB2B3311062"
                BuildableName = "SokoneUITests.xctest"
                BlueprintName = "SokoneUITests"

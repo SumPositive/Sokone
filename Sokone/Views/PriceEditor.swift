@@ -671,11 +671,12 @@ struct PriceEditor<AdditionalContent: View>: View {
                     || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
             } ?? true
             // 追加・間引き・店舗設定を一括で保存する
-            let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { () -> PriceRecord in
+            let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { mutation -> PriceRecord in
                 let savedRecord: PriceRecord
                 if let record {
                     let encodedInput = try JSONEncoder().encode(input.selectedInput)
                     let encodedResult = try JSONEncoder().encode(result)
+                    mutation.preserve(record)
                     // 別の店舗に修正した記録は、以前の店舗選択の根拠から外す
                     if record.storeID != selectedStoreID { record.storeLocationData = nil }
                     record.storeID = selectedStoreID
@@ -692,11 +693,14 @@ struct PriceEditor<AdditionalContent: View>: View {
                     savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                                   listPrice: product.listPrice, input: input, result: result)
                     try context.insertPriceRecord(savedRecord)
+                    mutation.preserve(product, \.lastSelectedStoreID)
                     product.lastSelectedStoreID = selectedStoreID
                 }
                 // 自動計算の入力設定は、価格記録と一緒に店舗へ保存する
                 if input.mode == .automatic, let store, !preserveSuggestedStorePricing {
-                    store.pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
+                    let pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
+                    mutation.preserve(store, \.pricingData)
+                    store.pricingData = pricingData
                 }
                 // 確認しただけの価格は購入回数に含めない
                 savedRecord.wasPurchased = wasPurchased

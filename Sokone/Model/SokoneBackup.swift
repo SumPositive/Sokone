@@ -140,6 +140,19 @@ extension SokoneBackup.RecordBackup {
     }
 }
 
+extension CatalogMutation {
+    // 記録の書き換えを取り消すときは、書き出し対象外の測位結果も戻す
+    mutating func preserve(_ record: PriceRecord) {
+        let original = SokoneBackup.RecordBackup(record)
+        let location = record.storeLocationData
+        preserve {
+            original.apply(to: record)
+            record.memo = original.memo
+            record.storeLocationData = location
+        }
+    }
+}
+
 @MainActor
 extension SokoneBackup {
     struct RestoreResult: Equatable {
@@ -150,7 +163,7 @@ extension SokoneBackup {
     }
 
     enum RestoreError: LocalizedError, Equatable {
-        case notBackup, newerVersion, productLimit, duplicateEntries, brokenReference, invalidRecord
+        case notBackup, newerVersion, productLimit, duplicateEntries, invalidTag, brokenReference, invalidRecord
 
         var errorDescription: String? {
             switch self {
@@ -158,6 +171,7 @@ extension SokoneBackup {
             case .newerVersion: String(localized: "新しいバージョンの底値メモで書き出したファイルです\n\nアプリを更新してから読み込んでください")
             case .productLimit: Product.registrationLimitMessage
             case .duplicateEntries: String(localized: "バックアップに同じIDのデータが複数あります")
+            case .invalidTag: String(localized: "タグ名と検索用の名前が一致しないデータがあります")
             case .brokenReference: String(localized: "見つからない商品や店舗を参照する記録があります")
             case .invalidRecord: String(localized: "日付・数量・価格データが正しくない記録があります")
             }
@@ -188,6 +202,10 @@ extension SokoneBackup {
         let incomingStores = try index(backup.stores, by: \.id)
         _ = try index(backup.tags, by: \.key)
         _ = try index(backup.records, by: \.id)
+        // タグ一覧と商品への割り当てが、復元後も同じ検索キーで結び付くようにする
+        guard backup.tags.allSatisfy({ !$0.key.isEmpty && $0.key == searchKey($0.name) }) else {
+            throw RestoreError.invalidTag
+        }
 
         var archiveStates = products.mapValues(\.archived)
         let activeCount = archiveStates.values.lazy.filter { !$0 }.count
@@ -201,10 +219,15 @@ extension SokoneBackup {
 
         // 取り込み前の変更を確定し、復元に失敗した場合に復元分だけを取り消す
         if context.hasChanges { try context.save() }
-        return try context.performCatalogMutation(.all, persist: persist) {
+        return try context.performCatalogMutation(.all, persist: persist) { mutation in
             for item in backup.products {
-                let product = products[item.id] ?? Product(name: item.name)
-                if products[item.id] == nil {
+                let product: Product
+                if let existing = products[item.id] {
+                    let original = ProductBackup(existing)
+                    mutation.preserve { original.apply(to: existing) }
+                    product = existing
+                } else {
+                    product = Product(name: item.name)
                     product.id = item.id
                     context.insert(product)
                 }
@@ -216,6 +239,7 @@ extension SokoneBackup {
             }
             for item in backup.tags {
                 if let tag = tags[item.key] {
+                    mutation.preserve(tag, \.name)
                     tag.name = item.name
                 } else {
                     let tag = ProductTag(name: item.name)
@@ -225,8 +249,13 @@ extension SokoneBackup {
             }
             // 「未選択」の固定IDは店舗マスターとして作らない
             for item in backup.stores where item.id != Store.unknownID {
-                let store = stores[item.id] ?? Store(name: item.name)
-                if stores[item.id] == nil {
+                let store: Store
+                if let existing = stores[item.id] {
+                    let original = StoreBackup(existing)
+                    mutation.preserve { original.apply(to: existing) }
+                    store = existing
+                } else {
+                    store = Store(name: item.name)
                     store.id = item.id
                     context.insert(store)
                 }
@@ -235,6 +264,7 @@ extension SokoneBackup {
             var recordAdded = 0
             for item in backup.records {
                 if let record = records[item.id] {
+                    mutation.preserve(record)
                     item.apply(to: record)
                 } else {
                     context.insert(item.makeRecord())
@@ -272,10 +302,14 @@ extension SokoneBackup {
             // 初期版の計算結果を読めない場合は、現行の表示と同じく保存済みの整数金額を使う
             let result = try? decoder.decode(PriceResult.self, from: record.resultData)
             if let result {
-                guard result.quantity == record.quantity, 0 <= result.total else { throw RestoreError.invalidRecord }
+                let storedWholeYen = Decimal(record.total)
+                guard result.quantity == record.quantity, storedWholeYen <= result.total,
+                      result.total < storedWholeYen + 1 else { throw RestoreError.invalidRecord }
             }
             if 1 < record.calculationVersion {
-                guard result != nil, (try? decoder.decode(PriceInput.self, from: record.inputData)) != nil else {
+                // 復元後の表示と再編集で、数量と入力方式が食い違わないようにする
+                guard result != nil, let input = try? decoder.decode(PriceInput.self, from: record.inputData),
+                      yenInput(input.quantity) == record.quantity, (input.mode == .direct) == record.isDirect else {
                     throw RestoreError.invalidRecord
                 }
             }

@@ -47,31 +47,7 @@ extension Store {
     }
 }
 
-// 一覧に影響する保存だけ、変更したデータの種類を画面に伝える
-struct CatalogChanges: OptionSet {
-    let rawValue: Int
-    static let products = Self(rawValue: 1)
-    static let tags = Self(rawValue: 2)
-    static let stores = Self(rawValue: 4)
-    static let records = Self(rawValue: 8)
-    static let all: Self = [.products, .tags, .stores, .records]
-    static let didSave = Notification.Name("catalogDidSave")
-
-    static func inNotification(_ notification: Notification) -> Self {
-        notification.userInfo?["changes"] as? Self ?? []
-    }
-}
-
 extension ModelContext {
-    func saveCatalogChanges(_ changes: CatalogChanges,
-                            persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
-        // 保存に成功した変更だけを一覧へ通知する
-        try persist(self)
-        if !changes.isEmpty {
-            NotificationCenter.default.post(name: CatalogChanges.didSave, object: self, userInfo: ["changes": changes])
-        }
-    }
-
     // タグ候補は画面を開いたときや編集後に作り直す
     func fetchCatalogTags(including draftNames: [String]) throws -> [CatalogTag] {
         let products = try fetch(FetchDescriptor<Product>(sortBy: [SortDescriptor(\Product.name)]))

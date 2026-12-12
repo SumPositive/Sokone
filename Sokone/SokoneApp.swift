@@ -25,6 +25,11 @@ struct SokoneApp: App {
         if isTakingScreenshots {
             return try screenshotContainer(for: schema)
         }
+        if NSClassFromString("XCTestCase") != nil {
+            // アプリ内で単体テストを実行しても端末のDBを開かない
+            let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+            return try ModelContainer(for: schema, configurations: [configuration])
+        }
         #endif
         let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         return try ModelContainer(for: schema, configurations: [configuration])

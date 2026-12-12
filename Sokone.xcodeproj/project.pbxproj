@@ -27,10 +27,21 @@
 		F45E57366028BCD964C33ACB /* ProductDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 559ED9716525D4C473E61765 /* ProductDetail.swift */; };
 		83B8AEF172D8A7D4287DC3C6 /* SnapshotHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05B16C29367C93F8CBC4C48B /* SnapshotHelper.swift */; };
 		DB575961ED1AF1008336C35E /* SokoneUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33171A9E6B53E70CD0E2EA2B /* SokoneUITests.swift */; };
+		446CAA58F14765BA20E65A49 /* LegacyStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C94EBC10182574C0D0249E /* LegacyStoreTests.swift */; };
+		C06384C4B4FAB676BE799E48 /* PriceCalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */; };
+		E815C61B169AFC3164D25220 /* DataIntegrityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F4AD9033860A091EBF35F79 /* DataIntegrityTests.swift */; };
+		EEB139FF6ADEF9C7B6FADC95 /* SokoneBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F89479368B8B889066FAB81 /* SokoneBackup.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		1633D52A4BCE3D8F1302FCE8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2F4C1880CE99B3AA861F4AD4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1BFFE2E13BB2DC0C642FAC50;
+			remoteInfo = Sokone;
+		};
+		C70294FF9F54774A27FFC433 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 2F4C1880CE99B3AA861F4AD4 /* Project object */;
 			proxyType = 1;
@@ -61,6 +72,11 @@
 		05B16C29367C93F8CBC4C48B /* SnapshotHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotHelper.swift; sourceTree = "<group>"; };
 		33171A9E6B53E70CD0E2EA2B /* SokoneUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneUITests.swift; sourceTree = "<group>"; };
 		FC8B76BBD85FBD4994B5CC35 /* SokoneUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SokoneUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4F4AD9033860A091EBF35F79 /* DataIntegrityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataIntegrityTests.swift; sourceTree = "<group>"; };
+		66C94EBC10182574C0D0249E /* LegacyStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyStoreTests.swift; sourceTree = "<group>"; };
+		9F89479368B8B889066FAB81 /* SokoneBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneBackup.swift; sourceTree = "<group>"; };
+		CD79BA7873CF9CC1DCD37408 /* SokoneTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SokoneTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceCalculatorTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -80,6 +96,7 @@
 			children = (
 				77E55CDD76ECD5A999A069EA /* Sokone */,
 				A0AA742981C87A0DBF300393 /* SokoneUITests */,
+				9C39778C3D70C2965676AF42 /* SokoneTests */,
 				AF0F7C5FC3F6B29C213B79EC /* Products */,
 			);
 			sourceTree = "<group>";
@@ -125,6 +142,7 @@
 			children = (
 				E47252BD481FF954DC1129C8 /* Sokone.app */,
 				FC8B76BBD85FBD4994B5CC35 /* SokoneUITests.xctest */,
+				CD79BA7873CF9CC1DCD37408 /* SokoneTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -144,6 +162,7 @@
 			children = (
 				E1E80D12927E94AD88534C35 /* Pricing.swift */,
 				344B578787EF370A0D4AC784 /* Records.swift */,
+				9F89479368B8B889066FAB81 /* SokoneBackup.swift */,
 				67855D69AC714AA3B227C111 /* StoreLocation.swift */,
 			);
 			path = Model;
@@ -156,6 +175,16 @@
 				33171A9E6B53E70CD0E2EA2B /* SokoneUITests.swift */,
 			);
 			path = SokoneUITests;
+			sourceTree = "<group>";
+		};
+		9C39778C3D70C2965676AF42 /* SokoneTests */ = {
+			isa = PBXGroup;
+			children = (
+				4F4AD9033860A091EBF35F79 /* DataIntegrityTests.swift */,
+				66C94EBC10182574C0D0249E /* LegacyStoreTests.swift */,
+				F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */,
+			);
+			path = SokoneTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -199,6 +228,24 @@
 			productReference = FC8B76BBD85FBD4994B5CC35 /* SokoneUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		17CDB06F876A59FB1CE8E3A2 /* SokoneTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D85387E6CD671A1FCDB87C35 /* Build configuration list for PBXNativeTarget "SokoneTests" */;
+			buildPhases = (
+				56C9EC5C1DF839D8508B2114 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0CF8FB8456D8BEC687A363B0 /* PBXTargetDependency */,
+			);
+			name = SokoneTests;
+			packageProductDependencies = (
+			);
+			productName = SokoneTests;
+			productReference = CD79BA7873CF9CC1DCD37408 /* SokoneTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -210,6 +257,9 @@
 				TargetAttributes = {
 					1BFFE2E13BB2DC0C642FAC50 = {
 						ProvisioningStyle = Automatic;
+					};
+					17CDB06F876A59FB1CE8E3A2 = {
+						TestTargetID = 1BFFE2E13BB2DC0C642FAC50;
 					};
 					95D414936ECAFCB2B3311062 = {
 						TestTargetID = 1BFFE2E13BB2DC0C642FAC50;
@@ -235,6 +285,7 @@
 			targets = (
 				1BFFE2E13BB2DC0C642FAC50 /* Sokone */,
 				95D414936ECAFCB2B3311062 /* SokoneUITests */,
+				17CDB06F876A59FB1CE8E3A2 /* SokoneTests */,
 			);
 		};
 /* End PBXProject section */
@@ -268,6 +319,7 @@
 				E8598ACF87FAEBC720D986F0 /* Pricing.swift in Sources */,
 				F45E57366028BCD964C33ACB /* ProductDetail.swift in Sources */,
 				6338481D1AED7E6186B122BB /* Records.swift in Sources */,
+				EEB139FF6ADEF9C7B6FADC95 /* SokoneBackup.swift in Sources */,
 				67855D69AC714AA3B227C110 /* StoreLocation.swift in Sources */,
 				376DC69B5D2CD7C8BFE712C2 /* SokoneApp.swift in Sources */,
 				82C585A199F647C097E65AA0 /* TagManagement.swift in Sources */,
@@ -283,6 +335,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		56C9EC5C1DF839D8508B2114 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E815C61B169AFC3164D25220 /* DataIntegrityTests.swift in Sources */,
+				446CAA58F14765BA20E65A49 /* LegacyStoreTests.swift in Sources */,
+				C06384C4B4FAB676BE799E48 /* PriceCalculatorTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -290,6 +352,11 @@
 			isa = PBXTargetDependency;
 			target = 1BFFE2E13BB2DC0C642FAC50 /* Sokone */;
 			targetProxy = 1633D52A4BCE3D8F1302FCE8 /* PBXContainerItemProxy */;
+		};
+		0CF8FB8456D8BEC687A363B0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1BFFE2E13BB2DC0C642FAC50 /* Sokone */;
+			targetProxy = C70294FF9F54774A27FFC433 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -501,6 +568,40 @@
 			};
 			name = Release;
 		};
+		FE4455A84E6CB3FC760626CC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.azukid.sokone.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sokone.app/Sokone";
+			};
+			name = Debug;
+		};
+		203C1115FF0353D0677A8A3A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.azukid.sokone.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sokone.app/Sokone";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -527,6 +628,15 @@
 			buildConfigurations = (
 				C070455448193CEDF3442C7E /* Debug */,
 				E6FC88C62823B8C6A34C5E7A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D85387E6CD671A1FCDB87C35 /* Build configuration list for PBXNativeTarget "SokoneTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FE4455A84E6CB3FC760626CC /* Debug */,
+				203C1115FF0353D0677A8A3A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
