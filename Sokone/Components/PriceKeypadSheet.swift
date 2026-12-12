@@ -260,6 +260,7 @@ private struct PriceKeypadSheet: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft: PriceInput
     @State private var taxRateInput: String
     @State private var selected: Field
@@ -525,8 +526,9 @@ private struct PriceKeypadSheet: View {
     }
 
     private func cellBackground(_ active: Bool) -> Color {
-        // 入力中の行は淡いシステムブルーで示す
-        active ? Color(uiColor: .systemBlue).opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground)
+        // 入力中の行は、並べ替えの選択中ボタンと同じ空色で示す
+        let colors = SokonePalette(colorScheme: colorScheme)
+        return active ? colors.skySelection : colors.controlSurface
     }
 
     private func fieldButton(_ field: Field, height: CGFloat) -> some View {

@@ -63,8 +63,10 @@ struct CatalogChanges: OptionSet {
 }
 
 extension ModelContext {
-    func saveCatalogChanges(_ changes: CatalogChanges) throws {
-        try save()
+    func saveCatalogChanges(_ changes: CatalogChanges,
+                            persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
+        // 保存に成功した変更だけを一覧へ通知する
+        try persist(self)
         if !changes.isEmpty {
             NotificationCenter.default.post(name: CatalogChanges.didSave, object: self, userInfo: ["changes": changes])
         }
@@ -272,8 +274,9 @@ private struct CatalogTagPanel: View {
     }
 
     private func chip(_ title: String, filter: TagFilter, muted: Bool = false) -> some View {
+        // 主画面では左右の内側余白を詰め、同じ行に収まりやすくする
         CatalogCapsule(title: title, selected: selection == filter, muted: muted,
-                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon) { onSelect(filter) }
+                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon, horizontalInset: 10) { onSelect(filter) }
     }
 }
 
@@ -393,7 +396,7 @@ struct CatalogHome: View {
             }
             .clipped()
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(SokonePalette.canvas)
         .onAppear { refreshCatalog(.all) }
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             refreshCatalog(CatalogChanges.inNotification(notification))
@@ -401,6 +404,7 @@ struct CatalogHome: View {
     }
 
     private var productList: some View {
+        let colors = SokonePalette(colorScheme: colorScheme)
         let tags = availableTags
         // 商品名・メモの検索とタグの絞り込みを、通常の商品とアーカイブの両方に適用する
         let query = CatalogSearchQuery(search)
@@ -415,7 +419,7 @@ struct CatalogHome: View {
                     searchFocused = false
                 }
                 .listRowInsets(compactRowInsets)
-                .listRowBackground(tagPanelColor)
+                .listRowBackground(colors.tagBackground)
             } header: {
                 HStack(spacing: 7) {
                     panelHeading("タグ")
@@ -429,13 +433,13 @@ struct CatalogHome: View {
                         showingTagManagement = true
                     }
                 }
-                // 先頭の見出しに付く既定の上余白を打ち消し、タイトルとの間を詰める
-                .padding(.top, -12)
+                // タグ見出しと、ナビゲーションバー・パネルとの間を詰める
+                .padding(.top, -16)
+                .padding(.bottom, -4)
             }
             Section {
                 // 検索欄と商品行を同じセクションに入れ、ひとつのパネルにする
                 productControls(showsPriceHeader: !rows.isEmpty && !productEditMode.isEditing)
-                    .listRowInsets(compactRowInsets)
                 if reorderError { Text("商品順を保存できませんでした").foregroundStyle(.red) }
                 if matching.isEmpty {
                     Text(products.isEmpty ? "商品がありません" : "条件に一致する商品がありません")
@@ -462,6 +466,8 @@ struct CatalogHome: View {
                             .buttonStyle(.borderless)
                     }
                 }
+                // 商品見出しの上下をタグ見出しと同じ量だけ詰める
+                .padding(.vertical, -4)
             }
             if !archived.isEmpty {
                 Section {
@@ -475,6 +481,7 @@ struct CatalogHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .sokoneListBackground()
         .listSectionSpacing(8)
         // タグパネルの上に既定の上余白を設けず、ナビゲーションバーの直下から始める
         .contentMargins(.top, 0, for: .scrollContent)
@@ -536,18 +543,28 @@ struct CatalogHome: View {
     }
 
     private func productControls(showsPriceHeader: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let controlInset: CGFloat = 6
+        let backgroundVerticalInset: CGFloat = 2
+        var rowInsets = compactRowInsets
+        // 白い外枠と空色の背景の間隔を上と左右でそろえる
+        rowInsets.top = rowInsets.leading - controlInset + backgroundVerticalInset
+        return VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 4) {
                 CatalogSearchBar(text: $search, focused: $searchFocused,
                                  searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
                                  canAdd: newProductName != nil, onAdd: addProduct)
                 sortControls
             }
+            // 空色の背景から検索欄までの上余白を左右とそろえる
+            .padding(.top, controlInset - backgroundVerticalInset)
             .background {
-                // 背景だけを検索とソートの周囲に広げ、行の高さや余白は変えない
-                RoundedRectangle(cornerRadius: 12).fill(productControlsColor)
-                    .padding(.horizontal, -6)
-                    .padding(.vertical, -2)
+                // 白い外枠に合わせて上側の角を丸め、下側は控えめにする
+                UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 12,
+                                       bottomTrailingRadius: 12, topTrailingRadius: 16)
+                    .fill(colors.skyBackground)
+                    .padding(.horizontal, -controlInset)
+                    .padding(.vertical, -backgroundVerticalInset)
             }
             if showsPriceHeader {
                 Text("直近の買い値")
@@ -556,15 +573,7 @@ struct CatalogHome: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-    }
-
-    // ダークモードでは同じ色味を暗い面に使い、文字のコントラストを保つ
-    private var tagPanelColor: Color {
-        colorScheme == .dark ? Color(red: 0.20, green: 0.17, blue: 0.10) : Color(red: 1, green: 0.96, blue: 0.80)
-    }
-
-    private var productControlsColor: Color {
-        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.25) : Color(red: 0.92, green: 0.97, blue: 1)
+        .listRowInsets(rowInsets)
     }
 
     private func updateTagFilter(_ edit: ProductTagEdit) {
@@ -843,6 +852,7 @@ private func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -
 }
 
 struct ProductEditor: View {
+    @Environment(\.colorScheme) private var colorScheme
     private static let memoLimit = 200
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
@@ -949,7 +959,7 @@ struct ProductEditor: View {
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
-                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                        .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
                     if 16 < clean(name).count {
                         Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
                     }
@@ -1011,6 +1021,7 @@ struct ProductEditor: View {
         } message: {
             Text("\(Product.registrationLimitMessage)。解除するには、表示中の別の商品を先にアーカイブしてください。\n\n整理したい場合は、アーカイブ済みの商品を削除できます。削除すると、その商品の価格記録も消えます。")
         }
+        .sokoneListBackground()
         // 登録済みの商品を開いたときだけタイトルに編集アイコンを付ける
         .modifier(EditorNavigation(title: product == nil ? "商品を追加" : "商品編集",
                                    titleIcon: product == nil ? nil : "square.and.pencil",
@@ -1051,7 +1062,8 @@ struct ProductEditor: View {
                              alignment: .leading) {
                     ForEach(visibleTags, id: \.self) { tag in
                         let key = searchKey(tag)
-                        CatalogCapsule(title: tag, selected: selected.contains(key), minHeight: CompactCatalogSpacing.minimumHeight) {
+                        CatalogCapsule(title: tag, selected: selected.contains(key),
+                                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon) {
                             if selected.contains(key) {
                                 tags.removeAll { searchKey($0) == key }
                             } else {
@@ -1113,7 +1125,7 @@ struct ProductEditor: View {
         let namesToKeep = catalogTags([], including: item.tags + tags + newTagNames).map(\.name)
         do {
             // 新規登録とアーカイブ解除のときだけ、保存直前にも空き枠を確認する
-            if !archived, product == nil || product?.archived == true, try !context.hasActiveProductSlot() {
+            if try !context.canSaveProduct(product, archived: archived) {
                 if product == nil {
                     error = Product.registrationLimitMessage + "\n" + Product.paidPlanNote
                 } else {
@@ -1156,6 +1168,7 @@ struct ProductEditor: View {
 
 // 商品とタグの検索欄で、カプセルと追加ボタンの配置を揃える
 struct CatalogSearchBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     let focused: FocusState<Bool>.Binding
     let searchLabel: LocalizedStringKey
@@ -1168,9 +1181,10 @@ struct CatalogSearchBar: View {
     @State private var fieldID = 0
 
     var body: some View {
-        HStack(spacing: 8) {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        return HStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").foregroundStyle(colors.skyText).accessibilityHidden(true)
                 searchField
                 if !text.isEmpty {
                     Button(action: clear) {
@@ -1181,13 +1195,19 @@ struct CatalogSearchBar: View {
                 }
             }
             .padding(.horizontal, 10)
-            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+            // 検索欄は明るい面と空色の枠で、一覧やシートでも同じ見た目にする
+            .background(colors.controlSurface, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(colors.skyText.opacity(focused.wrappedValue ? 0.56 : 0.24))
+                    .allowsHitTesting(false)
+            }
 
             Button(action: onAdd) {
                 Label(addLabel, systemImage: "plus.circle.fill").labelStyle(.iconOnly)
                     .font(.title2)
-                    // 追加できるときだけ、薄めずにアプリのアクセント色で示す
-                    .foregroundStyle(canAdd ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+                    // 追加できる状態は濃い青で示す
+                    .foregroundStyle(colors.skyText.opacity(canAdd ? 1 : 0.38))
                     .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.borderless)
@@ -1451,6 +1471,7 @@ private struct SettingsView: View {
                     }
                 }
             }
+            .sokoneListBackground()
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -1495,143 +1516,6 @@ private struct SettingsRowLabel: View {
 // MARK: バックアップ
 
 /// バックアップファイルの中身。端末に保存している全項目をそのまま持つ
-private struct SokoneBackup: Codable {
-    static let productName = "Sokone"
-    static let currentVersion = 1
-
-    var productName: String
-    var version: Int
-    var exportedAt: Date
-    var products: [ProductBackup]
-    var tags: [TagBackup]
-    var stores: [StoreBackup]
-    var records: [RecordBackup]
-
-    struct ProductBackup: Codable {
-        var id: UUID
-        var name: String
-        var capacity: String
-        var unit: String
-        var listPrice: Int?
-        var target: Int?
-        var priceTaxRate: Int?
-        var priceContentData: Data?
-        var lastSelectedStoreID: UUID?
-        var tagNames: String?
-        var manualOrder: Int?
-        var memo: String?
-        var viewCount: Int?
-        var archived: Bool
-    }
-
-    struct TagBackup: Codable {
-        var key: String
-        var name: String
-    }
-
-    struct StoreBackup: Codable {
-        var id: UUID
-        var name: String
-        var address: String
-        var phone: String
-        var archived: Bool
-        var pricingData: Data?
-    }
-
-    struct RecordBackup: Codable {
-        var id: UUID
-        var productID: UUID
-        var storeID: UUID
-        var day: Int
-        var listPrice: Int?
-        var inputData: Data
-        var resultData: Data
-        var quantity: Int
-        var total: Int
-        var effectiveTotal: Int
-        var isDirect: Bool
-        var wasPurchased: Bool?
-        var memo: String?
-        var calculationVersion: Int
-        var createdAt: Date
-    }
-}
-
-private extension SokoneBackup.ProductBackup {
-    init(_ p: Product) {
-        self.init(id: p.id, name: p.name, capacity: p.capacity, unit: p.unit, listPrice: p.listPrice, target: p.target,
-                  priceTaxRate: p.priceTaxRate, priceContentData: p.priceContentData,
-                  lastSelectedStoreID: p.lastSelectedStoreID, tagNames: p.tagNames, manualOrder: p.manualOrder,
-                  memo: p.memo, viewCount: p.viewCount, archived: p.archived)
-    }
-
-    func apply(to p: Product) {
-        p.name = name
-        p.capacity = capacity
-        p.unit = unit
-        p.listPrice = listPrice
-        p.target = target
-        p.priceTaxRate = priceTaxRate
-        p.priceContentData = priceContentData
-        p.lastSelectedStoreID = lastSelectedStoreID
-        p.tagNames = tagNames
-        p.manualOrder = manualOrder
-        p.memo = memo
-        p.viewCount = viewCount
-        p.archived = archived
-    }
-}
-
-private extension SokoneBackup.StoreBackup {
-    init(_ s: Store) {
-        self.init(id: s.id, name: s.name, address: s.address, phone: s.phone, archived: s.archived,
-                  pricingData: s.pricingData)
-    }
-
-    func apply(to s: Store) {
-        s.name = name
-        s.address = address
-        s.phone = phone
-        s.archived = archived
-        s.pricingData = pricingData
-    }
-}
-
-private extension SokoneBackup.RecordBackup {
-    init(_ r: PriceRecord) {
-        self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day, listPrice: r.listPrice,
-                  inputData: r.inputData, resultData: r.resultData, quantity: r.quantity, total: r.total,
-                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased, memo: r.memo,
-                  calculationVersion: r.calculationVersion, createdAt: r.createdAt)
-    }
-
-    func makeRecord() -> PriceRecord {
-        PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
-                    inputData: inputData, resultData: resultData, quantity: quantity, total: total,
-                    effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased, memo: memo,
-                    calculationVersion: calculationVersion, createdAt: createdAt)
-    }
-
-    func apply(to r: PriceRecord) {
-        // 取り込みで店舗や保存時刻が変わったら、元の端末内の測位結果を無効にする
-        if r.storeID != storeID || r.createdAt != createdAt { r.storeLocationData = nil }
-        r.productID = productID
-        r.storeID = storeID
-        r.day = day
-        r.listPrice = listPrice
-        r.inputData = inputData
-        r.resultData = resultData
-        r.quantity = quantity
-        r.total = total
-        r.effectiveTotal = effectiveTotal
-        r.isDirect = isDirect
-        r.wasPurchased = wasPurchased
-        r.memo = PriceRecord.normalizedMemo(memo)
-        r.calculationVersion = calculationVersion
-        r.createdAt = createdAt
-    }
-}
-
 /// 全ての記録を1つのファイルに書き出し、共有シートで保存先を選んでもらう
 private struct BackupExportRow: View {
     @Environment(\.modelContext) private var modelContext
@@ -1667,16 +1551,7 @@ private struct BackupExportRow: View {
         Task {
             do {
                 // modelContext はメインアクターのため、読み出しはここで行う
-                let products: [SokoneBackup.ProductBackup] =
-                    try modelContext.fetch(FetchDescriptor<Product>()).map { SokoneBackup.ProductBackup($0) }
-                let tags: [SokoneBackup.TagBackup] =
-                    try modelContext.fetch(FetchDescriptor<ProductTag>()).map { SokoneBackup.TagBackup(key: $0.key, name: $0.name) }
-                let stores: [SokoneBackup.StoreBackup] =
-                    try modelContext.fetch(FetchDescriptor<Store>()).map { SokoneBackup.StoreBackup($0) }
-                let records: [SokoneBackup.RecordBackup] =
-                    try modelContext.fetch(FetchDescriptor<PriceRecord>()).map { SokoneBackup.RecordBackup($0) }
-                let backup = SokoneBackup(productName: SokoneBackup.productName, version: SokoneBackup.currentVersion,
-                                          exportedAt: .now, products: products, tags: tags, stores: stores, records: records)
+                let backup = try SokoneBackup.snapshot(in: modelContext)
                 // JSON への変換とファイル書き込みは画面を止めないよう裏で行う
                 shareURL = try await Task.detached(priority: .userInitiated) {
                     let encoder = JSONEncoder()
@@ -1717,18 +1592,6 @@ private struct BackupImportRow: View {
         let id = UUID()
         let title: String
         let message: String
-    }
-
-    private enum ImportError: LocalizedError {
-        case notBackup, newerVersion, productLimit
-
-        var errorDescription: String? {
-            switch self {
-            case .notBackup: "底値メモのバックアップではありません"
-            case .newerVersion: "新しいバージョンの底値メモで書き出したファイルです\n\nアプリを更新してから読み込んでください"
-            case .productLimit: Product.registrationLimitMessage
-            }
-        }
     }
 
     var body: some View {
@@ -1772,89 +1635,9 @@ private struct BackupImportRow: View {
         return try Data(contentsOf: temporaryURL)
     }
 
-    /// ID（タグは検索キー）で照合して上書きし、無ければ追加する。結果の件数を返す
     private func importBackup(from data: Data) throws -> String {
-        let backup: SokoneBackup
-        do {
-            backup = try JSONDecoder().decode(SokoneBackup.self, from: data)
-        } catch {
-            throw ImportError.notBackup
-        }
-        guard backup.productName == SokoneBackup.productName else { throw ImportError.notBackup }
-        guard backup.version <= SokoneBackup.currentVersion else { throw ImportError.newerVersion }
-
-        // 保存に失敗したとき取り込み分だけを取り消せるよう、それまでの編集を先に保存する
-        if modelContext.hasChanges { try modelContext.save() }
-
-        let products = Dictionary(try modelContext.fetch(FetchDescriptor<Product>()).map { ($0.id, $0) },
-                                  uniquingKeysWith: { first, _ in first })
-        // 既存商品のアーカイブ状態が変わる場合も含め、取り込み後の表示中の商品数を確認する
-        var archiveStates = products.mapValues(\.archived)
-        let activeCount = archiveStates.values.lazy.filter { !$0 }.count
-        for item in backup.products { archiveStates[item.id] = item.archived }
-        let importedActiveCount = archiveStates.values.lazy.filter { !$0 }.count
-        guard importedActiveCount <= max(activeCount, Product.registrationLimit) else {
-            throw ImportError.productLimit
-        }
-        for item in backup.products {
-            if let product = products[item.id] {
-                item.apply(to: product)
-            } else {
-                let product = Product(name: item.name)
-                product.id = item.id
-                item.apply(to: product)
-                modelContext.insert(product)
-            }
-        }
-
-        let tags = Dictionary(try modelContext.fetch(FetchDescriptor<ProductTag>()).map { ($0.key, $0) },
-                              uniquingKeysWith: { first, _ in first })
-        for item in backup.tags {
-            // タグは名前の候補なので件数には数えない
-            if let tag = tags[item.key] {
-                tag.name = item.name
-            } else {
-                let tag = ProductTag(name: item.name)
-                tag.key = item.key
-                modelContext.insert(tag)
-            }
-        }
-
-        let stores = Dictionary(try modelContext.fetch(FetchDescriptor<Store>()).map { ($0.id, $0) },
-                                uniquingKeysWith: { first, _ in first })
-        // 固定候補のIDは店舗マスターとして復元しない
-        for item in backup.stores where item.id != Store.unknownID {
-            if let store = stores[item.id] {
-                item.apply(to: store)
-            } else {
-                let store = Store(name: item.name)
-                store.id = item.id
-                item.apply(to: store)
-                modelContext.insert(store)
-            }
-        }
-
-        let records = Dictionary(try modelContext.fetch(FetchDescriptor<PriceRecord>()).map { ($0.id, $0) },
-                                 uniquingKeysWith: { first, _ in first })
-        var recordAdded = 0, recordUpdated = 0
-        for item in backup.records {
-            if let record = records[item.id] {
-                item.apply(to: record)
-                recordUpdated += 1
-            } else {
-                modelContext.insert(item.makeRecord())
-                recordAdded += 1
-            }
-        }
-
-        do {
-            try modelContext.saveCatalogChanges(.all)
-        } catch {
-            // 保存できなかった取り込み分は画面に残さない
-            modelContext.rollback()
-            throw error
-        }
-        return "商品 \(backup.products.count)件・店舗 \(backup.stores.count)件\n\n価格の記録 \(backup.records.count)件（追加 \(recordAdded)・上書き \(recordUpdated)）"
+        let result = try SokoneBackup.restore(data, in: modelContext)
+        return "商品 \(result.productCount)件・店舗 \(result.storeCount)件\n\n価格の記録 \(result.recordAdded + result.recordUpdated)件（追加 \(result.recordAdded)・上書き \(result.recordUpdated)）"
     }
 }
 

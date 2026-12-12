@@ -187,40 +187,54 @@ final class PriceRecord {
 }
 
 extension ModelContext {
-    // タグや検索にかかわらず、アーカイブしていない商品を上限に数える
-    func hasActiveProductSlot() throws -> Bool {
-        let active = FetchDescriptor<Product>(predicate: #Predicate { !$0.archived })
-        return try fetchCount(active) < Product.registrationLimit
-    }
-
-    // 商品と紐づく価格記録を1回の保存で削除し、失敗したら両方を戻す
-    func deleteProduct(_ product: Product) throws {
-        let productID = product.id
-        let descriptor = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.productID == productID })
+    // 複数の変更を一度に保存し、処理の途中で失敗した場合もまとめて戻す
+    func performCatalogMutation<T>(_ changes: CatalogChanges,
+                                   persist: (ModelContext) throws -> Void = { try $0.save() },
+                                   _ mutate: () throws -> T) throws -> T {
         do {
-            for record in try fetch(descriptor) { delete(record) }
-            delete(product)
-            try saveCatalogChanges([.products, .records])
+            let value = try mutate()
+            try saveCatalogChanges(changes, persist: persist)
+            return value
         } catch {
             rollback()
             throw error
         }
     }
 
+    // タグや検索にかかわらず、アーカイブしていない商品を上限に数える
+    func hasActiveProductSlot() throws -> Bool {
+        let active = FetchDescriptor<Product>(predicate: #Predicate { !$0.archived })
+        return try fetchCount(active) < Product.registrationLimit
+    }
+
+    // 新規登録とアーカイブ解除で表示枠を消費する場合だけ、空きを確認する
+    func canSaveProduct(_ product: Product?, archived: Bool) throws -> Bool {
+        if !archived, product == nil || product?.archived == true {
+            return try hasActiveProductSlot()
+        }
+        return true
+    }
+
+    // 商品と紐づく価格記録を1回の保存で削除し、失敗したら両方を戻す
+    func deleteProduct(_ product: Product, persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
+        let productID = product.id
+        let descriptor = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.productID == productID })
+        try performCatalogMutation([.products, .records], persist: persist) {
+            for record in try fetch(descriptor) { delete(record) }
+            delete(product)
+        }
+    }
+
     // 店舗・価格記録・前回店舗の参照をまとめて保存し、失敗したらすべて戻す
-    func deleteStore(_ store: Store) throws {
+    func deleteStore(_ store: Store, persist: (ModelContext) throws -> Void = { try $0.save() }) throws {
         let storeID = store.id
         let lastSelectedStoreID: UUID? = storeID
         let records = FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.storeID == storeID })
         let products = FetchDescriptor<Product>(predicate: #Predicate { $0.lastSelectedStoreID == lastSelectedStoreID })
-        do {
+        try performCatalogMutation([.stores, .records], persist: persist) {
             for record in try fetch(records) { delete(record) }
             for product in try fetch(products) { product.lastSelectedStoreID = nil }
             delete(store)
-            try saveCatalogChanges([.stores, .records])
-        } catch {
-            rollback()
-            throw error
         }
     }
 
@@ -240,12 +254,8 @@ extension ModelContext {
 
     // 記録の削除を保存できなければ、一覧と編集画面のどちらでも取り消す
     func deletePriceRecord(_ record: PriceRecord) throws {
-        delete(record)
-        do {
-            try saveCatalogChanges(.records)
-        } catch {
-            rollback()
-            throw error
+        try performCatalogMutation(.records) {
+            delete(record)
         }
     }
 }

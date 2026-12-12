@@ -103,7 +103,7 @@ struct CatalogPicker<Editor: View>: View {
             pickerPage
                 .navigationDestination(for: Destination.self, destination: destinationPage)
         }
-        .opaqueSheetBackground(.systemBackground)
+        .opaqueSheetBackground()
         .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
         .presentationDragIndicator(.visible)
         .presentationContentInteraction(.scrolls)
@@ -216,7 +216,7 @@ struct CatalogPicker<Editor: View>: View {
                     }
                 }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(SokonePalette.canvas)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -443,36 +443,22 @@ struct CatalogCapsule: View {
     var muted = false
     var minHeight: CGFloat = 44
     var style: Style = .standard
+    var horizontalInset: CGFloat = 12
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
-    private var lavender: Color {
-        colorScheme == .dark ? Color(red: 0.72, green: 0.62, blue: 1) : Color(red: 0.56, green: 0.46, blue: 0.86)
-    }
-
-    private var lemonFill: Color {
-        colorScheme == .dark ? Color(red: 0.39, green: 0.29, blue: 0.10) : Color(red: 1, green: 0.85, blue: 0.41)
-    }
-
     var body: some View {
-        // 一覧の特殊な絞り込みは薄字にし、選択中は背景と枠で示す
-        let foreground: Color = if style == .lemon && selected { .primary }
-            else if muted { .secondary }
-            else if selected { colorScheme == .dark ? .black : .white }
-            else { .primary }
-        let fill: Color = if !selected { Color(uiColor: .systemBackground) }
-            else if style == .lemon { lemonFill }
-            else if muted { Color(uiColor: .tertiarySystemFill) }
-            else { lavender }
-        // 主画面のタグはレモン色になじむ枠を使う
-        let border: Color = if style == .lemon { Color(red: 0.69, green: 0.49, blue: 0.13) }
-            else { muted ? .secondary : lavender }
+        // タグはレモン色、店舗などの選択は空色で示す
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let foreground: Color = selected ? (style == .lemon ? .primary : colors.skyText) : (muted ? .secondary : .primary)
+        let fill = selected ? (style == .lemon ? colors.tagSelection : colors.skySelection) : colors.controlSurface
+        let border = style == .lemon ? colors.tagBorder : colors.skyText
         Button(action: action) {
             Text(title)
                 .font(.subheadline)
                 .oneLineName()
                 .foregroundStyle(foreground)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, horizontalInset)
                 .padding(.vertical, 6)
                 .background(fill, in: Capsule())
                 .overlay { Capsule().strokeBorder(border.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }

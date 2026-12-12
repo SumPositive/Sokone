@@ -133,7 +133,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
     private var isEstimate: Bool { record == nil && !recordsPurchase }
 
-    private var colors: PricePanelPalette { PricePanelPalette(colorScheme: colorScheme) }
+    private var colors: SokonePalette { SokonePalette(colorScheme: colorScheme) }
 
     private var recordRowInsets: EdgeInsets? {
         // 新しい記録と記録の編集では、標準の行高を保ちながら上下の余白を減らす
@@ -272,6 +272,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                     }
                 }
             }
+            .sokoneListBackground()
             // 新しい記録と記録の編集では、ナビゲーションバーの下に追加の上余白を設けない
             .contentMargins(.top, isEstimate ? nil : 0, for: .scrollContent)
             .listSectionSpacing(isEstimate ? .default : .custom(8))
@@ -367,7 +368,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         .presentationDetents([.height(456), .large])
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
-        .opaqueSheetBackground(.systemBackground)
+        .opaqueSheetBackground()
     }
 
     private var storePickerRow: some View {
@@ -482,7 +483,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                     .foregroundStyle(wasPurchased ? Color.accentColor : Color.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(wasPurchased ? colors.priceBackground : .clear, in: Capsule())
+                    .background(wasPurchased ? colors.skyBackground : .clear, in: Capsule())
                     .overlay { Capsule().strokeBorder(Color.secondary.opacity(0.3)) }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -669,36 +670,39 @@ struct PriceEditor<AdditionalContent: View>: View {
                     || (current.wasPurchased == true) != wasPurchased
                     || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
             } ?? true
-            let savedRecord: PriceRecord
-            if let record {
-                let encodedInput = try JSONEncoder().encode(input.selectedInput)
-                let encodedResult = try JSONEncoder().encode(result)
-                // 別の店舗に修正した記録は、以前の店舗選択の根拠から外す
-                if record.storeID != selectedStoreID { record.storeLocationData = nil }
-                record.storeID = selectedStoreID
-                record.day = day
-                record.inputData = encodedInput
-                record.resultData = encodedResult
-                record.quantity = result.quantity
-                record.total = NSDecimalNumber(decimal: result.total).intValue
-                record.effectiveTotal = NSDecimalNumber(decimal: result.effectiveTotal).intValue
-                record.isDirect = input.mode == .direct
-                record.calculationVersion = calculationVersion
-                savedRecord = record
-            } else {
-                savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
-                                              listPrice: product.listPrice, input: input, result: result)
-                try context.insertPriceRecord(savedRecord)
-                product.lastSelectedStoreID = selectedStoreID
+            // 追加・間引き・店舗設定を一括で保存する
+            let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { () -> PriceRecord in
+                let savedRecord: PriceRecord
+                if let record {
+                    let encodedInput = try JSONEncoder().encode(input.selectedInput)
+                    let encodedResult = try JSONEncoder().encode(result)
+                    // 別の店舗に修正した記録は、以前の店舗選択の根拠から外す
+                    if record.storeID != selectedStoreID { record.storeLocationData = nil }
+                    record.storeID = selectedStoreID
+                    record.day = day
+                    record.inputData = encodedInput
+                    record.resultData = encodedResult
+                    record.quantity = result.quantity
+                    record.total = NSDecimalNumber(decimal: result.total).intValue
+                    record.effectiveTotal = NSDecimalNumber(decimal: result.effectiveTotal).intValue
+                    record.isDirect = input.mode == .direct
+                    record.calculationVersion = calculationVersion
+                    savedRecord = record
+                } else {
+                    savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
+                                                  listPrice: product.listPrice, input: input, result: result)
+                    try context.insertPriceRecord(savedRecord)
+                    product.lastSelectedStoreID = selectedStoreID
+                }
+                // 自動計算の入力設定は、価格記録と一緒に店舗へ保存する
+                if input.mode == .automatic, let store, !preserveSuggestedStorePricing {
+                    store.pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
+                }
+                // 確認しただけの価格は購入回数に含めない
+                savedRecord.wasPurchased = wasPurchased
+                savedRecord.memo = PriceRecord.normalizedMemo(memo)
+                return savedRecord
             }
-            // 自動計算の入力設定は、価格記録と一緒に店舗へ保存する
-            if input.mode == .automatic, let store, !preserveSuggestedStorePricing {
-                store.pricingData = try JSONEncoder().encode(input.storePricing(version: calculationVersion))
-            }
-            // 確認しただけの価格は購入回数に含めない
-            savedRecord.wasPurchased = wasPurchased
-            savedRecord.memo = PriceRecord.normalizedMemo(memo)
-            try context.saveCatalogChanges(affectsCatalog ? .records : [])
             if record == nil {
                 // 手動の選択と、候補がつかず未選択で保存した記録を学習に使う
                 let countsAsVote = selectedStoreManually || (selectedStoreID == Store.unknownID && suggestedStoreID == nil)
@@ -718,7 +722,6 @@ struct PriceEditor<AdditionalContent: View>: View {
                 dismiss()
             }
         } catch {
-            context.rollback()
             self.error = "価格を保存できませんでした。\(error.localizedDescription)"
         }
     }

@@ -6,12 +6,42 @@
 import SwiftUI
 import UIKit
 
-// 価格の推移と記録フォームで、価格欄と買いどきの色を揃える
-struct PricePanelPalette {
+// 空色は操作と価格、レモン色はタグ、ミント色は買いどきに使う
+struct SokonePalette {
     let colorScheme: ColorScheme
 
-    var priceBackground: Color {
-        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.25) : Color(red: 0.92, green: 0.97, blue: 1)
+    static let canvas = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.06, green: 0.10, blue: 0.15, alpha: 1)
+            : UIColor(red: 0.95, green: 0.98, blue: 1, alpha: 1)
+    })
+
+    var skyBackground: Color {
+        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.25) : Color(red: 0.88, green: 0.96, blue: 1)
+    }
+
+    var skySelection: Color {
+        colorScheme == .dark ? Color(red: 0.13, green: 0.30, blue: 0.43) : Color(red: 0.78, green: 0.91, blue: 1)
+    }
+
+    var skyText: Color {
+        colorScheme == .dark ? Color(red: 0.59, green: 0.83, blue: 1) : Color(red: 0.04, green: 0.34, blue: 0.62)
+    }
+
+    var controlSurface: Color {
+        colorScheme == .dark ? Color(red: 0.10, green: 0.16, blue: 0.23) : .white
+    }
+
+    var tagBackground: Color {
+        colorScheme == .dark ? Color(red: 0.20, green: 0.17, blue: 0.10) : Color(red: 1, green: 0.96, blue: 0.80)
+    }
+
+    var tagSelection: Color {
+        colorScheme == .dark ? Color(red: 0.39, green: 0.29, blue: 0.10) : Color(red: 1, green: 0.85, blue: 0.41)
+    }
+
+    var tagBorder: Color {
+        colorScheme == .dark ? Color(red: 0.94, green: 0.76, blue: 0.39) : Color(red: 0.69, green: 0.49, blue: 0.13)
     }
 
     var buyTimeBackground: Color {
@@ -28,9 +58,14 @@ struct PricePanelPalette {
 }
 
 extension View {
-    // シートにはライト・ダークに追従する不透明な背景を使う
-    func opaqueSheetBackground(_ color: UIColor = .systemGroupedBackground) -> some View {
-        presentationBackground(Color(uiColor: color))
+    // 画面とシートの地色を揃え、一覧のカードには標準の行背景を残す
+    func sokoneListBackground() -> some View {
+        scrollContentBackground(.hidden)
+            .background(SokonePalette.canvas)
+    }
+
+    func opaqueSheetBackground(_ color: UIColor? = nil) -> some View {
+        presentationBackground(color.map { Color(uiColor: $0) } ?? SokonePalette.canvas)
     }
 
     /// 店名・商品名は折り返さず省略もせず、1行に収まるまで文字を縮める
@@ -93,9 +128,8 @@ struct SortControls<Option: Hashable>: View {
     let onSelect: (Option) -> Void
 
     var body: some View {
-        // 外枠の内側をボタンより暗くし、薄い影でボタンを浮かせる
-        let trackColor = colorScheme == .dark ? Color.black.opacity(0.32) : Color(uiColor: .systemGray5)
-        let buttonColor = Color(uiColor: .tertiarySystemGroupedBackground)
+        // 空色の台に明るいボタンを置き、選択中の項目を濃い空色で示す
+        let colors = SokonePalette(colorScheme: colorScheme)
         return HStack(spacing: 4) {
             ForEach(options, id: \.self) { option in
                 let selected = selection == option
@@ -113,23 +147,18 @@ struct SortControls<Option: Hashable>: View {
                         }
                     }
                     .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                    .foregroundStyle(selected ? colors.skyText : Color.primary)
                     .padding(.horizontal, 4)
                     // ラベルの上下に少し余裕を持たせ、大きな文字では高さを広げる
                     .frame(maxWidth: .infinity, minHeight: 28)
                     .background {
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(buttonColor)
-                            .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
-                            .overlay {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.14))
-                                }
-                            }
+                            .fill(selected ? colors.skySelection : colors.controlSurface)
+                            .shadow(color: colors.skyText.opacity(0.12), radius: 1, y: 1)
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.35))
+                            .strokeBorder(colors.skyText.opacity(selected ? 0.48 : 0.18))
                     }
                     .contentShape(Rectangle())
                 }
@@ -139,8 +168,8 @@ struct SortControls<Option: Hashable>: View {
             }
         }
         .padding(3)
-        .background(trackColor, in: RoundedRectangle(cornerRadius: 11))
-        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.secondary.opacity(0.28)) }
+        .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(colors.skyText.opacity(0.25)) }
     }
 }
 
@@ -200,6 +229,7 @@ func yenText(_ value: Int) -> Text { yenText(Decimal(value)) }
 
 // 商品メモと記録メモの入力欄を共通化する
 struct MemoField: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     let limit: Int
     var expandsWithText = false
@@ -232,7 +262,7 @@ struct MemoField: View {
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
-                    .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .accessibilityLabel("メモ")
@@ -698,7 +728,7 @@ struct HelpTextSheet: View {
             }
         }
         .presentationDetents([fittedDetent, .large], selection: $selectedDetent)
-        .opaqueSheetBackground(.systemBackground)
+        .opaqueSheetBackground()
     }
 }
 

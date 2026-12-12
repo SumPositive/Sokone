@@ -550,12 +550,16 @@ struct PurchasePriceHistory: View {
                 HStack(spacing: 8) {
                     ProductSummary(name: product.name, memo: product.memo)
                     Button(action: onEditProduct) {
-                        // タップ領域を確保したまま、編集アイコンをセルの右端に揃える
-                        Label("編集", systemImage: "square.and.pencil")
-                            .labelStyle(.iconOnly)
-                            .font(.footnote)
-                            .frame(width: 44, height: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
+                        // 編集アイコンの右に矢印を並べ、まとめてタップできるようにする
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.pencil")
+                                .font(.footnote)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("商品を編集")
@@ -599,15 +603,15 @@ struct PurchasePriceHistory: View {
                     }
                 }
             } header: {
-                HStack(spacing: 4) {
-                    panelHeading("記録一覧")
-                    Text("（最大\(PriceRecord.retentionLimit)件保持します）")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                // 記録一覧は見出しだけを表示する
+                panelHeading("記録一覧")
             }
         }
         .listStyle(.insetGrouped)
+        .sokoneListBackground()
+        // 見出しの前後を詰め、行の高さは見出しの文字サイズに合わせる
+        .listSectionSpacing(.custom(4))
+        .environment(\.defaultMinListHeaderHeight, 0)
         // 見出しの無い最初のパネルは、記録の編集と同じくナビゲーションバーの直下から始める
         .contentMargins(.top, 0, for: .scrollContent)
         .navigationDestination(for: RecordDestination.self) { destination in
@@ -619,7 +623,7 @@ struct PurchasePriceHistory: View {
     }
 
     private func chartSummary(latestPurchase: Decimal?, ceiling: Decimal?) -> some View {
-        let colors = PricePanelPalette(colorScheme: colorScheme)
+        let colors = SokonePalette(colorScheme: colorScheme)
         // 購入記録がない場合も見出しと金額欄の高さを保つ
         let latestAmount = latestPurchase.map { yenText($0) } ?? Text(verbatim: " ")
         return Group {
@@ -642,10 +646,10 @@ struct PurchasePriceHistory: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(colors.priceBackground, in: RoundedRectangle(cornerRadius: 12))
+        .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: PricePanelPalette) -> some View {
+    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: SokonePalette) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 // 見出しには金額の幅調整を適用せず、左右とも標準の文字サイズで表示する
@@ -936,7 +940,7 @@ struct PriceHistoryChart: View {
     private let minimumSlotCount = 10
     private let minimumTapWidth: CGFloat = 24
 
-    private var colors: PricePanelPalette { PricePanelPalette(colorScheme: colorScheme) }
+    private var colors: SokonePalette { SokonePalette(colorScheme: colorScheme) }
 
     private var showsRecentDays: Bool { reference != nil }
 
