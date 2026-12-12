@@ -1,33 +1,41 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <!-- Nenrin と DialSplit に揃えた小豆色の背景 -->
-    <linearGradient id="bg" x1="0" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#bd5f57"/>
-      <stop offset="0.5" stop-color="#9c4842"/>
-      <stop offset="1" stop-color="#6f2e2c"/>
+    <!-- アプリのレモン色、ミント色、空色を背景につなぐ -->
+    <linearGradient id="background" gradientUnits="userSpaceOnUse" x1="116" y1="68" x2="902" y2="928">
+      <stop offset="0" stop-color="#fff0a1"/>
+      <stop offset="0.49" stop-color="#c9f4df"/>
+      <stop offset="1" stop-color="#83d7ff"/>
     </linearGradient>
-    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="210" y1="240" x2="832" y2="796">
-      <stop offset="0" stop-color="#fcf1c8"/>
-      <stop offset="0.57" stop-color="#f4d892"/>
-      <stop offset="1" stop-color="#dfab4e"/>
+    <linearGradient id="buy-zone" gradientUnits="userSpaceOnUse" x1="512" y1="552" x2="512" y2="804">
+      <stop offset="0" stop-color="#effbf5"/>
+      <stop offset="1" stop-color="#a5efcf"/>
     </linearGradient>
+    <clipPath id="chart-card">
+      <rect x="142" y="184" width="740" height="640" rx="142"/>
+    </clipPath>
   </defs>
 
-  <rect width="1024" height="1024" fill="url(#bg)"/>
-
-  <!-- 左と下に軸を添え、ひと目で価格グラフと分かるようにする -->
-  <path d="M193 256 V784 H830" fill="none" stroke="#e8cb80"
-        stroke-opacity="0.70" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- 記録点を曲線でつなぎ、最も低い点を大きくする -->
-  <path d="M283 456 C325 398 362 348 400 348 C443 348 481 542 522 542
-           C562 542 588 463 623 463 C665 463 706 600 756 670"
-        fill="none" stroke="url(#gold)" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
-  <g fill="#f8e2a3">
-    <circle cx="283" cy="456" r="31"/>
-    <circle cx="400" cy="348" r="31"/>
-    <circle cx="522" cy="542" r="31"/>
-    <circle cx="623" cy="463" r="31"/>
-    <circle cx="756" cy="670" r="49"/>
+  <rect width="1024" height="1024" fill="url(#background)"/>
+  <rect x="142" y="210" width="740" height="640" rx="142" fill="#005d91" opacity="0.13"/>
+  <g clip-path="url(#chart-card)">
+    <rect x="142" y="184" width="740" height="640" fill="#fbffff"/>
+    <!-- 推移グラフの買いどきの帯を、底値の点が見える高さに敷く -->
+    <path d="M142 554 H882 V824 H142 Z" fill="url(#buy-zone)"/>
+    <path d="M203 554 H821" fill="none" stroke="#249571" stroke-width="10"
+          stroke-linecap="round" stroke-dasharray="18 22" opacity="0.4"/>
   </g>
+
+  <!-- 小さく表示しても曲線と底値の位置が分かるようにする -->
+  <path d="M250 368 C310 368 328 499 382 499 C421 499 443 417 494 417
+           C550 417 559 674 632 674 C697 674 709 487 774 487"
+        fill="none" stroke="#0965da" stroke-width="42" stroke-linecap="round"/>
+  <g fill="#fbffff" stroke="#0965da" stroke-width="17">
+    <circle cx="250" cy="368" r="25"/>
+    <circle cx="382" cy="499" r="25"/>
+    <circle cx="494" cy="417" r="25"/>
+    <circle cx="774" cy="487" r="25"/>
+  </g>
+  <circle cx="632" cy="674" r="63" fill="#59e4af"/>
+  <circle cx="632" cy="674" r="41" fill="#0965da"/>
+  <circle cx="632" cy="674" r="14" fill="#fbffff"/>
 </svg>
