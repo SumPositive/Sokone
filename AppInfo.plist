@@ -24,6 +24,14 @@
 	<string>1</string>
 	<key>GADApplicationIdentifier</key>
 	<string>$(ADMOB_APP_ID)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>記録に添付する値札や商品の写真を撮るためにカメラを使います。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>撮影した写真をiOSの「写真」アプリに保存します。</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>記録に添付した写真を写真ライブラリから表示します。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>近くの店舗を選ぶために位置情報を使い、記録を保存した場所を端末内に保存します。</string>
 	<key>SKAdNetworkItems</key>

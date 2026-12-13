@@ -3,18 +3,18 @@
   "nonRenewingSubscriptions" : [],
   "products" : [
     {
-      "displayPrice" : "150",
+      "displayPrice" : "500",
       "familyShareable" : false,
       "internalID" : "C45F9F54-A13B-423A-9C08-95B484A1D690",
       "localizations" : [
         {
-          "description" : "広告なしで、過去3年分の価格記録を件数制限なく保存できます。",
-          "displayName" : "底値メモ Plus",
+          "description" : "広告なし。端末の空き容量に応じて、件数制限なしで記録できます。",
+          "displayName" : "底値メモ プレミアム",
           "locale" : "ja_JP"
         }
       ],
       "productID" : "com.azukid.sokone.plus",
-      "referenceName" : "Sokone Plus",
+      "referenceName" : "Sokone Premium",
       "type" : "NonConsumable"
     }
   ],

@@ -238,7 +238,8 @@ struct MemoField: View {
         Group {
             if expandsWithText {
                 // 記録メモはフォーム行の横幅をそのまま使い、空欄なら1行分にする
-                ExpandingMemoInput(text: $text, limit: limit)
+                ExpandingMemoInput(text: $text, limit: limit,
+                                   textColor: UIColor(SokonePalette(colorScheme: colorScheme).skyText))
                     .overlay(alignment: .topLeading) {
                         if text.isEmpty {
                             Text("メモ").foregroundStyle(.secondary)
@@ -278,6 +279,7 @@ private struct ExpandingMemoInput: UIViewRepresentable {
     static let verticalInset: CGFloat = 10
     @Binding var text: String
     let limit: Int
+    let textColor: UIColor
 
     func makeCoordinator() -> Coordinator { Coordinator(field: self) }
 
@@ -286,7 +288,7 @@ private struct ExpandingMemoInput: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.textColor = .label
+        view.textColor = textColor
         view.accessibilityLabel = String(localized: "メモ")
         view.backgroundColor = .clear
         view.isScrollEnabled = false
@@ -299,8 +301,10 @@ private struct ExpandingMemoInput: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.field = self
         // 変換中の下線付き文字やカーソルをSwiftUI側から上書きしない
-        guard view.markedTextRange == nil, view.text != text else { return }
-        view.text = text
+        guard view.markedTextRange == nil else { return }
+        // ライト・ダークの切り替えに合わせ、入力文字だけを青系にする
+        if view.textColor != textColor { view.textColor = textColor }
+        if view.text != text { view.text = text }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {

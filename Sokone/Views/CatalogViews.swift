@@ -5,7 +5,6 @@
 
 import Combine
 import CoreLocation
-import OSLog
 import SafariServices
 import StoreKit
 import SwiftData
@@ -54,18 +53,6 @@ extension ModelContext {
         let products = try fetch(FetchDescriptor<Product>(sortBy: [SortDescriptor(\Product.name)]))
         let masters = try fetch(FetchDescriptor<ProductTag>(sortBy: [SortDescriptor(\ProductTag.name)]))
         return catalogTags(products, including: masters.map(\.name) + draftNames)
-    }
-
-    /// 新しい商品・店舗を保存する。失敗したら取り消して false
-    func saveNew(_ item: some PersistentModel, changes: CatalogChanges) -> Bool {
-        insert(item)
-        do {
-            try saveCatalogChanges(changes)
-            return true
-        } catch {
-            rollback()
-            return false
-        }
     }
 }
 
@@ -295,15 +282,11 @@ struct CatalogHome: View {
 
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
     @Query private var records: [PriceRecord]
     @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
     @AppStorage("catalogSortAscending") private var sortAscending = false
-    @AppStorage(RecordRetention.reviewedKey) private var retentionReviewed = false
-    @AppStorage(RecordRetention.lastCheckedDayKey) private var retentionCheckedDay = 0
-    @AppStorage(RecordRetention.lastNoticeDayKey) private var retentionNoticeDay = 0
     @State private var catalogRows: [ProductRow] = []
     @State private var availableTags: [String] = []
     // 新規商品の先頭表示は一覧の状態として管理し、指定順の番号には書き込まない
@@ -316,19 +299,14 @@ struct CatalogHome: View {
     @State private var search = ""
     @State private var tagFilter: TagFilter = .all
     @State private var editorRequest: CatalogEditRequest?
+    @State private var productAdditionLimit: CatalogRegistrationLimit?
+    @State private var showingRecordCountError = false
+    @State private var showingProductCountError = false
     @State private var showingTagManagement = false
     @State private var showingTagHelp = false
     @State private var showingProductHelp = false
-    @State private var showingProductLimit = false
-    @State private var retentionNoticeCount: Int?
 
     private var activeProducts: [Product] { products.filter { !$0.archived } }
-
-    private var canCheckRetention: Bool {
-        scenePhase == .active && path.isEmpty && !showingSettings && !searchFocused && !productEditMode.isEditing
-            && editorRequest == nil && !showingTagManagement && !showingTagHelp && !showingProductHelp
-            && !showingProductLimit && recordPlans.offer == nil && retentionNoticeCount == nil
-    }
 
     // 一覧の入力やボタンの高さは保ち、標準行の上下余白だけを詰める
     private let compactRowInsets = EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)
@@ -336,8 +314,8 @@ struct CatalogHome: View {
     var body: some View {
         @Bindable var plans = recordPlans
         return VStack(spacing: 0) {
-            // 広告付きプランの主画面だけでバナーを読み込む
-            if plans.showsAds && path.isEmpty {
+            // 画面遷移でバナーを読み直さないよう、ナビゲーション全体の上に置く
+            if plans.showsAds {
                 HomeAdBanner()
             }
 
@@ -365,7 +343,7 @@ struct CatalogHome: View {
                         if let product = products.first(where: { $0.id == id }) {
                             PurchasePriceHistory(product: product,
                                                  onEditProduct: { path.append(Page.editProduct(id, fromPriceHistory: true)) },
-                                                 onAddRecord: { path.append(Page.recordPurchase(id)) })
+                                                 onAddRecord: { beginPurchaseRecord(for: product) })
                         }
                     }
                 }
@@ -386,59 +364,16 @@ struct CatalogHome: View {
             }
             .clipped()
         }
-        .sheet(item: $plans.offer) { offer in
+        .sheet(item: $plans.offer, onDismiss: plans.resumePendingRecordStart) { offer in
             RecordLimitSheet(offer: offer)
         }
-        .alert("価格記録の保存期間", isPresented: Binding(
-            get: { retentionNoticeCount != nil },
-            set: { if !$0 { retentionNoticeCount = nil } }
-        ), presenting: retentionNoticeCount) { _ in
-            Button("設定で確認") { showingSettings = true }
-            Button("あとで", role: .cancel) {}
-        } message: { count in
-            Text("価格記録の保存期間は全プラン共通で過去3年間です。期間外の記録が\(count)件あります。設定からバックアップを書き出し、整理する前に確認できます。")
-        }
-        .task(id: canCheckRetention) {
-            guard canCheckRetention else { return }
-            // 起動や画面復帰を優先し、主画面に落ち着いてから期限を確認する
-            try? await Task.sleep(for: .seconds(8))
-            while !Task.isCancelled {
-                checkRecordRetention()
-                // 長時間開いたままでも日付が変われば、その日の整理を行う
-                try? await Task.sleep(for: .seconds(900))
-            }
+        .alert("記録の件数を確認できませんでした", isPresented: $showingRecordCountError) {
+            Button("OK", role: .cancel) {}
         }
         .background(SokonePalette.canvas)
         .onAppear { refreshCatalog(.all) }
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             refreshCatalog(CatalogChanges.inNotification(notification))
-        }
-    }
-
-    private func checkRecordRetention() {
-        let now = Date.now
-        let today = RecordDay.key(now)
-        guard canCheckRetention, !context.hasChanges, retentionCheckedDay != today,
-              retentionReviewed || retentionNoticeDay != today else { return }
-        let cutoff = RecordRetention.cutoff(on: now)
-        do {
-            if retentionReviewed {
-                _ = try context.pruneExpiredRecords(before: cutoff)
-            } else {
-                let expiredCount = try context.expiredRecordCount(before: cutoff)
-                if 0 < expiredCount {
-                    // 以前からある記録は、書き出しの機会と確認を設けてから削除する
-                    retentionNoticeDay = today
-                    retentionNoticeCount = expiredCount
-                    return
-                }
-                retentionReviewed = true
-            }
-            retentionCheckedDay = today
-        } catch {
-            // 保存に失敗した日は確認済みにせず、次の機会に再試行する
-            Logger(subsystem: "com.azukid.sokone", category: "PriceRecords")
-                .error("期限切れの価格記録を整理できませんでした: \(error.localizedDescription, privacy: .private)")
         }
     }
 
@@ -528,13 +463,12 @@ struct CatalogHome: View {
         .environment(\.defaultMinListHeaderHeight, 0)
         .environment(\.editMode, $productEditMode)
         .scrollDismissesKeyboard(.interactively)
+        .catalogLimitAlert("商品登録の上限", limit: $productAdditionLimit)
+        .alert("表示中の商品数を確認できませんでした", isPresented: $showingProductCountError) {
+            Button("OK", role: .cancel) {}
+        }
         .onChange(of: tags.map(searchKey)) { _, keys in
             if case .tag(let key) = tagFilter, !keys.contains(key) { tagFilter = .all }
-        }
-        .alert("商品登録の上限", isPresented: $showingProductLimit) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(Product.registrationLimitMessage)\n表示中の商品をアーカイブすると、新しい商品を追加できます。")
         }
         .sheet(isPresented: $showingTagManagement) {
             TagManagementSheet(draftNames: .constant([]), onEdit: updateTagFilter)
@@ -556,9 +490,7 @@ struct CatalogHome: View {
         .sheet(isPresented: $showingProductHelp) {
             HelpTextSheet(text: """
                 **商品の登録方法**
-                「探して無ければ追加」に商品名を入力します。一覧に同じ商品があれば、その商品を使います。見つからなければ、16文字以内の商品名を入力して右の「＋」をタップします。
-
-                登録後に開く商品編集画面で、必要に応じてメモやタグを追加できます。
+                「探して無ければ追加」で既存の商品を探せます。新しく登録するには右の「＋」をタップし、16文字以内の商品名を入力して保存します。検索欄に入力した名前は追加画面に引き継がれます。メモやタグも一緒に登録できます。
 
                 **登録した商品を開く**
                 商品の行をタップすると「価格の推移」が開きます。価格を追加するには「今日の価格を記録する」、商品名やタグなどを変更するには商品欄の「編集」をタップします。
@@ -566,7 +498,7 @@ struct CatalogHome: View {
                 **価格の比較方法**
                 内容量の増減を考慮して「100gあたり」などで比較する方法も検討しました。買い物のたびに内容量を確認して入力する手間がかかるため、商品1パッケージ分の税込価格で比較します。
 
-                内容量が増減しても、同じ商品として価格を記録できます。内容量の違いを残したいときは、価格記録のメモに書いておけます。
+                内容量が増減しても、同じ商品として価格を記録できます。内容量の違いを残したいときは、記録のメモに書いておけます。
                 """)
         }
         .sheet(item: $editorRequest) { request in
@@ -592,7 +524,7 @@ struct CatalogHome: View {
             VStack(alignment: .leading, spacing: 4) {
                 CatalogSearchBar(text: $search, focused: $searchFocused,
                                  searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
-                                 canAdd: newProductName != nil, onAdd: addProduct)
+                                 onAdd: addProduct)
                 sortControls
             }
             // 空色の背景から検索欄までの上余白を左右とそろえる
@@ -823,35 +755,26 @@ struct CatalogHome: View {
         return availableTags.filter { searchKey($0) == key }
     }
 
-    private var newProductName: String? {
-        // 入力が空か、同名の商品がある場合は追加できないようにする
-        let name = clean(search)
-        let key = searchKey(name)
-        guard (1...16).contains(name.count), !products.contains(where: { searchKey($0.name) == key }) else { return nil }
-        return name
+    private func addProduct() {
+        // 商品の入力を始める前に、表示中の登録枠を確認する
+        searchFocused = false
+        do {
+            try CatalogRegistrationKind.product.requireSlot(in: context, plan: recordPlans.plan)
+            editorRequest = CatalogEditRequest(name: clean(search))
+        } catch let limit as CatalogRegistrationLimit {
+            productAdditionLimit = limit
+        } catch {
+            showingProductCountError = true
+        }
     }
 
-    private func addProduct() {
-        guard let name = newProductName else { return }
-        searchFocused = false
-        // 上限に達しても追加ボタンは押せるようにして、理由と有料プランの検討状況を伝える
-        do {
-            guard try context.hasActiveProductSlot() else {
-                showingProductLimit = true
-                return
-            }
-        } catch {
-            editorRequest = CatalogEditRequest(name: name)
-            return
-        }
-        let product = Product(name: name)
-        product.tags = tagsForNewProduct
-        if context.saveNew(product, changes: .products) {
-            showNewProductFirst(product)
-            openProduct(product)
-        } else {
-            editorRequest = CatalogEditRequest(name: name)
-        }
+    private func beginPurchaseRecord(for product: Product) {
+        // 上限への対応が済むまで、価格入力のある画面へ遷移しない
+        recordPlans.requestRecordStart(for: product, in: context, onReady: {
+            path.append(Page.recordPurchase(product.id))
+        }, onFailure: {
+            showingRecordCountError = true
+        })
     }
 
     private func showNewProductFirst(_ product: Product) {
@@ -859,11 +782,6 @@ struct CatalogHome: View {
         newlyAddedProductIDs.append(product.id)
         catalogRows = sortedRows(catalogRows, products: products)
         search = ""
-    }
-
-    private func openProduct(_ product: Product) {
-        searchFocused = false
-        path.append(Page.editProduct(product.id, fromPriceHistory: false))
     }
 
     private func purchaseEditor(for product: Product) -> some View {
@@ -877,8 +795,8 @@ struct CatalogHome: View {
     }
 }
 
-// 商品一覧と商品編集で、見出しのヘルプボタンの外観をそろえる
-private func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+// 各画面で見出しのヘルプボタンの外観をそろえる
+func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
     Button(action: action) {
         Image(systemName: "questionmark.circle")
             .font(.subheadline)
@@ -896,6 +814,8 @@ struct ProductEditor: View {
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Environment(RecordPlanStore.self) private var recordPlans
+    @Query private var products: [Product]
     @Query(sort: \ProductTag.name) private var registeredTags: [ProductTag]
     private let product: Product?
     private let initialName: String
@@ -910,13 +830,15 @@ struct ProductEditor: View {
     @State private var availableTagNames: [String] = []
     @State private var initialTags: [String]
     @State private var tagSearch = ""
+    @FocusState private var nameFocused: Bool
     @FocusState private var tagSearchFocused: Bool
+    @State private var showingTagAddition = false
     @State private var archived: Bool
     @State private var showingArchiveHelp = false
     @State private var showingTagHelp = false
     @State private var showingTagManagement = false
     @State private var confirmingProductDeletion = false
-    @State private var showingRestoreLimit = false
+    @State private var registrationLimit: CatalogRegistrationLimit?
     @State private var error: String?
 
     init(product: Product? = nil, name: String = "", initialTags: [String] = [],
@@ -949,6 +871,17 @@ struct ProductEditor: View {
         clean(String(memo.prefix(Self.memoLimit)))
     }
 
+    private var hasDuplicateName: Bool {
+        // アーカイブも照合し、編集中の商品名をそのまま使う場合は許可する
+        let key = searchKey(name)
+        guard !key.isEmpty, product.map({ searchKey($0.name) }) != key else { return false }
+        return products.contains { searchKey($0.name) == key }
+    }
+
+    private var canSave: Bool {
+        (1...16).contains(clean(name).count) && !hasDuplicateName
+    }
+
     var body: some View {
         Group {
             if isPushed {
@@ -956,6 +889,13 @@ struct ProductEditor: View {
             } else {
                 NavigationStack { editorForm }
             }
+        }
+        .task {
+            // 追加画面の名前欄が表示されてからフォーカスする
+            guard product == nil else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            nameFocused = true
         }
         .onAppear(perform: refreshTagChoices)
         .onChange(of: newTagNames) { refreshTagChoices() }
@@ -968,7 +908,7 @@ struct ProductEditor: View {
                 タグ名をタップすると選択でき、もう一度タップすると外せます。一つの商品に複数のタグを付けられます。選び終えたら商品編集画面の「保存」をタップします。
 
                 **新しいタグを登録して付ける**
-                「探して無ければ追加」に16文字以内のタグ名を入力します。同じ名前のタグがなければ、右の「＋」をタップします。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
+                「探して無ければ追加」の右にある「＋」をタップし、16文字以内のタグ名を入力して保存します。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
                 """)
         }
         .sheet(isPresented: $showingArchiveHelp) {
@@ -987,6 +927,14 @@ struct ProductEditor: View {
                 initialTags = edit.applying(to: initialTags)
             }
         }
+        .sheet(isPresented: $showingTagAddition) {
+            TagAdditionSheet(name: clean(tagSearch), existingNames: availableTagNames + newTagNames + tags) { name in
+                // 新しいタグは選択済みにし、商品を保存するときに登録する
+                newTagNames.append(name)
+                tags.append(name)
+                tagSearch = ""
+            }
+        }
     }
 
     private var editorForm: some View {
@@ -995,11 +943,24 @@ struct ProductEditor: View {
                 VStack(alignment: .leading, spacing: 8) {
                     // 入力欄を淡い背景で区切り、空欄には項目名を表示する
                     OneLineNameField(title: "商品名", text: $name, prompt: Text("商品名").foregroundColor(.secondary))
+                        .focused($nameFocused)
+                        .submitLabel(product == nil ? .done : .return)
+                        .onSubmit {
+                            guard product == nil else { return }
+                            // 保存できない名前なら、完了キーの処理後に名前欄へ戻す
+                            guard canSave else {
+                                DispatchQueue.main.async { nameFocused = true }
+                                return
+                            }
+                            save()
+                        }
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
-                    if 16 < clean(name).count {
+                    if hasDuplicateName {
+                        Text("既に登録されています").font(.caption).foregroundStyle(.red)
+                    } else if 16 < clean(name).count {
                         Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
                     }
                     MemoField(text: $memo, limit: Self.memoLimit)
@@ -1052,20 +1013,17 @@ struct ProductEditor: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             if let product {
-                Text("「\(product.name)」と、その商品のすべての価格記録が削除されます。この操作は取り消せません。")
+                Text("「\(product.name)」と、その商品のすべての記録が削除されます。この操作は取り消せません。")
             }
         }
-        .alert("アーカイブを解除できません", isPresented: $showingRestoreLimit) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(Product.registrationLimitMessage)。解除するには、表示中の別の商品を先にアーカイブしてください。\n\n整理したい場合は、アーカイブ済みの商品を削除できます。削除すると、その商品の価格記録も消えます。")
-        }
+        .catalogLimitAlert(product == nil ? "商品登録の上限" : "アーカイブを解除できません",
+                           limit: $registrationLimit, forUnarchiving: product != nil)
         .sokoneListBackground()
         // 登録済みの商品を開いたときだけタイトルに編集アイコンを付ける
         .modifier(EditorNavigation(title: product == nil ? "商品を追加" : "商品編集",
                                    titleIcon: product == nil ? nil : "square.and.pencil",
                                    hasChanges: hasChanges, showsCloseButton: !isPushed,
-                                   canSave: (1...16).contains(clean(name).count),
+                                   canSave: canSave,
                                    onCancel: { dismiss() }, onSave: save))
     }
 
@@ -1079,21 +1037,17 @@ struct ProductEditor: View {
 
     private var tagSection: some View {
         let candidate = clean(tagSearch)
-        let keyword = searchKey(candidate)
         let selected = Set(tags.map(searchKey))
         let known = availableTagNames
         // タグ候補も商品・店舗と同じ表記ゆれを吸収する
         let query = CatalogSearchQuery(candidate)
         let visibleTags = known.filter { query.matches($0) }
         let atLimit = ProductTagLimit.maximum <= known.count
-        let canAdd = !atLimit && isValidProductTagName(candidate)
-            && !selected.contains(keyword) && !known.contains { searchKey($0) == keyword }
         return Section {
             CatalogSearchBar(text: $tagSearch, focused: $tagSearchFocused,
-                             searchLabel: "タグを探して無ければ追加", addLabel: "タグを追加", canAdd: canAdd) {
-                newTagNames.append(candidate)
-                tags.append(candidate)
-                tagSearch = ""
+                             searchLabel: "タグを探して無ければ追加", addLabel: "タグを追加") {
+                tagSearchFocused = false
+                showingTagAddition = true
             }
             if !visibleTags.isEmpty {
                 // 折り返しても利用件数順を保ち、同じ位置で選択と解除を切り替える
@@ -1133,10 +1087,10 @@ struct ProductEditor: View {
             // 解除を試みた時点で空き枠を確認し、上限ではオンのまま案内する
             if !newValue, product?.archived == true {
                 do {
-                    guard try context.hasActiveProductSlot() else {
-                        showingRestoreLimit = true
-                        return
-                    }
+                    try CatalogRegistrationKind.product.requireSlot(in: context, plan: recordPlans.plan)
+                } catch let limit as CatalogRegistrationLimit {
+                    registrationLimit = limit
+                    return
                 } catch {
                     self.error = "表示中の商品数を確認できませんでした"
                     return
@@ -1157,6 +1111,7 @@ struct ProductEditor: View {
     }
 
     private func save() {
+        guard canSave else { return }
         // 商品編集の保存では、登録済みの容量や定価を上書きしない
         let item = product ?? Product(name: clean(name))
         // 旧データの割り当てを外すときも、タグ名をマスターに移して残す
@@ -1164,14 +1119,8 @@ struct ProductEditor: View {
         let namesToKeep = catalogTags([], including: item.tags + tags + newTagNames).map(\.name)
         do {
             // 新規登録とアーカイブ解除のときだけ、保存直前にも空き枠を確認する
-            if try !context.canSaveProduct(product, archived: archived) {
-                if product == nil {
-                    error = Product.registrationLimitMessage
-                } else {
-                    archived = true
-                    showingRestoreLimit = true
-                }
-                return
+            if !archived, product == nil || product?.archived == true {
+                try CatalogRegistrationKind.product.requireSlot(in: context, plan: recordPlans.plan)
             }
             if !newTagNames.isEmpty {
                 // 入力中にタグ一覧が変わった場合に備え、保存時にも上限を確認する
@@ -1198,6 +1147,9 @@ struct ProductEditor: View {
             try context.saveCatalogChanges(changes)
             onSave(item)
             dismiss()
+        } catch let limit as CatalogRegistrationLimit {
+            if product != nil { archived = true }
+            registrationLimit = limit
         } catch {
             context.rollback()
             self.error = "商品を保存できませんでした"
@@ -1205,14 +1157,13 @@ struct ProductEditor: View {
     }
 }
 
-// 商品とタグの検索欄で、カプセルと追加ボタンの配置を揃える
+// 商品・店舗・タグの検索欄で、空欄からでも追加画面を開けるようにする
 struct CatalogSearchBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     let focused: FocusState<Bool>.Binding
     let searchLabel: LocalizedStringKey
     let addLabel: LocalizedStringKey
-    let canAdd: Bool
     var onSubmit: (() -> Void)? = nil
     let onAdd: () -> Void
 
@@ -1245,12 +1196,10 @@ struct CatalogSearchBar: View {
             Button(action: onAdd) {
                 Label(addLabel, systemImage: "plus.circle.fill").labelStyle(.iconOnly)
                     .font(.title2)
-                    // 追加できる状態は濃い青で示す
-                    .foregroundStyle(colors.skyText.opacity(canAdd ? 1 : 0.38))
+                    .foregroundStyle(colors.skyText)
                     .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.borderless)
-            .disabled(!canAdd)
         }
     }
 
@@ -1285,6 +1234,8 @@ struct StoreEditor: View {
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Environment(RecordPlanStore.self) private var recordPlans
+    @Query private var stores: [Store]
     private let store: Store?
     private let onSave: (Store) -> Void
     @State private var name: String
@@ -1294,13 +1245,18 @@ struct StoreEditor: View {
     @State private var error: String?
     @State private var showingArchiveHelp = false
     @State private var confirmingStoreDeletion = false
+    @State private var registrationLimit: CatalogRegistrationLimit?
     @FocusState private var focusedField: Field?
 
-    private var canSave: Bool {
-        // 「未選択」は固定候補の名前として予約し、同名の既存データは編集できる
+    private var hasDuplicateName: Bool {
+        // アーカイブと固定候補の「未選択」も既存名に含める
         let key = searchKey(name)
-        return (1...16).contains(clean(name).count)
-            && (key != searchKey(Store.unknownName) || key == store.map { searchKey($0.name) })
+        guard !key.isEmpty, store.map({ searchKey($0.name) }) != key else { return false }
+        return key == searchKey(Store.unknownName) || stores.contains { searchKey($0.name) == key }
+    }
+
+    private var canSave: Bool {
+        (1...16).contains(clean(name).count) && !hasDuplicateName
     }
 
     init(store: Store? = nil, name: String = "", onSave: @escaping (Store) -> Void = { _ in }) {
@@ -1341,12 +1297,21 @@ struct StoreEditor: View {
                     Button("削除する", role: .destructive, action: deleteStore)
                     Button("キャンセル", role: .cancel) {}
                 } message: {
-                    Text("「\(store.name)」と、その店舗のすべての価格記録が削除されます。この操作は取り消せません。")
+                    Text("「\(store.name)」と、その店舗のすべての記録が削除されます。この操作は取り消せません。")
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .task {
+            // 店舗の追加画面に遷移したら名前欄を開く
+            guard store == nil else { return }
+            await Task.yield()
+            guard !Task.isCancelled, focusedField == nil else { return }
+            focusedField = .name
+        }
+        .catalogLimitAlert(store == nil ? "店舗登録の上限" : "アーカイブを解除できません",
+                           limit: $registrationLimit, forUnarchiving: store != nil)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存", action: save).disabled(!canSave)
@@ -1361,8 +1326,23 @@ struct StoreEditor: View {
             VStack(alignment: .leading, spacing: 0) {
                 OneLineNameField(title: "店舗名", text: $name)
                     .focused($focusedField, equals: .name)
+                    .submitLabel(store == nil ? .done : .return)
+                    .onSubmit {
+                        guard store == nil else { return }
+                        // 空欄や重複などで保存できないときは名前の入力を続ける
+                        guard canSave else {
+                            DispatchQueue.main.async { focusedField = .name }
+                            return
+                        }
+                        save()
+                    }
                     .frame(minHeight: 48)
-                if 16 < nameLength {
+                if hasDuplicateName {
+                    Text("既に登録されています")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.bottom, 6)
+                } else if 16 < nameLength {
                     Text("16文字以内に短くしてください（\(nameLength)文字）")
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -1392,7 +1372,7 @@ struct StoreEditor: View {
                 }
                 .accessibilityValue(showingArchiveHelp ? Text("展開中") : Text("折りたたみ中"))
                 Spacer(minLength: 0)
-                Toggle(Self.archiveTitle, isOn: $archived)
+                Toggle(Self.archiveTitle, isOn: archiveSelection)
                     .labelsHidden()
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -1408,6 +1388,25 @@ struct StoreEditor: View {
         }
     }
 
+    private var archiveSelection: Binding<Bool> {
+        Binding(get: { archived }, set: { newValue in
+            // アーカイブ解除に空きがなければ、スイッチをオンのままにする
+            if !newValue, store?.archived == true {
+                do {
+                    try CatalogRegistrationKind.store.requireSlot(in: context, plan: recordPlans.plan)
+                } catch let limit as CatalogRegistrationLimit {
+                    focusedField = nil
+                    registrationLimit = limit
+                    return
+                } catch {
+                    self.error = "表示中の店舗数を確認できませんでした"
+                    return
+                }
+            }
+            archived = newValue
+        })
+    }
+
     private func deleteStore() {
         guard let store, store.archived, archived else { return }
         do {
@@ -1420,6 +1419,19 @@ struct StoreEditor: View {
 
     private func save() {
         guard canSave else { return }
+        // 新規登録とアーカイブ解除は、保存直前にも店舗の空き枠を確認する
+        do {
+            if !archived, store == nil || store?.archived == true {
+                try CatalogRegistrationKind.store.requireSlot(in: context, plan: recordPlans.plan)
+            }
+        } catch let limit as CatalogRegistrationLimit {
+            if store != nil { archived = true }
+            registrationLimit = limit
+            return
+        } catch {
+            self.error = "表示中の店舗数を確認できませんでした"
+            return
+        }
         let item = store ?? Store(name: clean(name))
         // 電話番号だけの変更は店舗一覧の表示や順序に影響しない
         let affectsCatalog = store == nil || item.name != clean(name) || item.address != clean(address) || item.archived != archived
@@ -1452,7 +1464,12 @@ private struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(RecordPlanStore.self) private var plans
+    #if DEBUG
+    @AppStorage(RecordListBatch.Size.debugPreferenceKey) private var recordListPageSize: RecordListBatch.Size = .standard
+    #endif
     @State private var locationAuthorization: CLAuthorizationStatus = .notDetermined
+    @State private var showingBackupHelp = false
 
     // iOSが返す位置情報の許可状態を設定ボタンの下段に表示する
     private var locationAuthorizationNote: LocalizedStringKey {
@@ -1482,17 +1499,38 @@ private struct SettingsView: View {
                         // 位置情報の許可はiOSのアプリ設定から変更する
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     } label: {
-                        // 位置情報の許可設定と用途をひとつのセルにまとめる
-                        SettingsRowLabel(title: "位置情報取得の許可設定", systemImage: "location",
-                                         note: locationAuthorizationNote, detail: "店舗の自動選択に使用します")
+                        // 右端の矢印で、iOSのアプリ設定に移動することを示す
+                        HStack(spacing: 8) {
+                            SettingsRowLabel(title: "位置情報取得の許可", systemImage: "location",
+                                             note: locationAuthorizationNote, detail: "店舗の自動選択に使用します")
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .accessibilityHint("iOSのアプリ設定を開きます")
                 }
-                RecordRetentionSettingsSection()
+                Section {
+                    // 利用プランと購入の復元を同じ画面にまとめる
+                    NavigationLink {
+                        RecordPlanSettings()
+                    } label: {
+                        SettingsRowLabel(title: "利用プラン・購入の復元", systemImage: "star")
+                    }
+                } header: {
+                    panelHeading("プランと購入")
+                }
                 Section {
                     BackupExportRow()
                     BackupImportRow()
+                    if plans.plan == .plus { AutomaticBackupRow() }
                 } header: {
-                    panelHeading("バックアップ")
+                    HStack(spacing: 7) {
+                        panelHeading("バックアップ")
+                        panelHelpButton("バックアップのヘルプ") { showingBackupHelp = true }
+                    }
                 }
                 Section {
                     GuideRow()
@@ -1508,10 +1546,42 @@ private struct SettingsView: View {
                             .padding(.top, 16)
                     }
                 }
+                #if DEBUG
+                // StoreKitの購入手続きをせずに、各プランの動作を試せるようにする
+                Section {
+                    Picker("利用プラン", selection: Binding(get: { plans.debugPlan }, set: { plans.debugPlan = $0 })) {
+                        Text("実際のプラン").tag(nil as RecordPlan?)
+                        Text(RecordPlan.free.title).tag(RecordPlan.free as RecordPlan?)
+                        Text(RecordPlan.advertising.title).tag(RecordPlan.advertising as RecordPlan?)
+                        Text(RecordPlan.plus.title).tag(RecordPlan.plus as RecordPlan?)
+                    }
+                    // 商品別の記録一覧を、少ない記録でも追加表示できるようにする
+                    Picker("記録一覧の1ページの件数", selection: $recordListPageSize) {
+                        ForEach([RecordListBatch.Size.compact, .standard], id: \.self) { size in
+                            Text("\(size.rawValue)件").tag(size)
+                        }
+                    }
+                } header: {
+                    Text("デバッグ")
+                }
+                #endif
             }
             .sokoneListBackground()
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingBackupHelp) {
+                // 圧縮のタイミングと、読み込みで戻る範囲を案内する
+                HelpTextSheet(text: """
+                    **バックアップと圧縮**
+                    「記録を圧縮する」をオンにして書き出すと、すべての記録のバックアップが成功したあとに、端末の古い記録を整理します。残す件数はスイッチの下に表示されます。
+
+                    **圧縮前の記録を戻す**
+                    「バックアップを読み込む」で圧縮前のファイルを選ぶと、圧縮で削除した記録を復元できます。同じ記録はファイルの内容で上書きされ、書き出し後に追加した記録は残ります。
+
+                    **iCloud Driveに自動バックアップ**
+                    プレミアムでは、iCloud Driveのフォルダを選ぶと、アプリの使用中に変更があるデータを1日1回まで書き出します。選んだフォルダ内の「Sokone_Automatic_Backups」に端末ごとに最新\(AutomaticBackup.generationCount)世代を残します。復元するときは「バックアップを読み込む」で日付付きのファイルを選びます。
+                    """)
+            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 // シートを開いた時と、iOSの設定から戻った時に許可状態を読み直す
                 if phase == .active { locationAuthorization = CLLocationManager().authorizationStatus }
@@ -1521,77 +1591,6 @@ private struct SettingsView: View {
                     Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
                 }
             }
-        }
-    }
-}
-
-private struct RecordRetentionSettingsSection: View {
-    @Environment(\.modelContext) private var context
-    @AppStorage(RecordRetention.reviewedKey) private var reviewed = false
-    @AppStorage(RecordRetention.lastCheckedDayKey) private var checkedDay = 0
-    @State private var expiredCount = 0
-    @State private var confirmingCleanup = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        Section {
-            // 記録プランへの導線を保存期間の説明と同じパネルにまとめる
-            NavigationLink {
-                RecordPlanSettings()
-            } label: {
-                SettingsRowLabel(title: "記録プラン・購入の復元", systemImage: "star")
-            }
-            // 自動削除の前にバックアップを残せることを伝える
-            Text("すべてのプランで、価格記録は記録日から3年間保存します。3年より前の記録は自動で削除するので、必要であればバックアップしてください。")
-                .font(.subheadline)
-            if !reviewed, 0 < expiredCount {
-                Text("保存期間外の記録が\(expiredCount)件あります。必要な場合は、下の「バックアップ」から先に書き出してください。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button(role: .destructive) {
-                    confirmingCleanup = true
-                } label: {
-                    Text("期間外の記録を整理する").foregroundStyle(Color.primary)
-                }
-            }
-            if let errorMessage {
-                Text(errorMessage).font(.footnote).foregroundStyle(Color.primary)
-            }
-        } header: {
-            // 記録プランと保存期間を同じ見出しにまとめる
-            panelHeading("価格記録の制限プラン")
-        }
-        .task {
-            guard !reviewed else { return }
-            do {
-                expiredCount = try context.expiredRecordCount(before: RecordRetention.cutoff())
-            } catch {
-                errorMessage = "保存期間外の記録を確認できませんでした。"
-            }
-        }
-        .confirmationDialog("保存期間外の記録を削除しますか？",
-                            isPresented: $confirmingCleanup, titleVisibility: .visible) {
-            Button("削除して自動整理を始める", role: .destructive, action: confirmCleanup)
-        } message: {
-            Text("過去3年より前の価格記録を削除します。次回からは自動で整理します。")
-        }
-    }
-
-    private func confirmCleanup() {
-        // 別の変更を巻き戻さないよう、保存前の操作が残っている間は整理を待つ
-        guard !context.hasChanges else {
-            errorMessage = "ほかの変更の保存が終わってから、もう一度お試しください。"
-            return
-        }
-        let now = Date.now
-        do {
-            _ = try context.pruneExpiredRecords(before: RecordRetention.cutoff(on: now))
-            reviewed = true
-            checkedDay = RecordDay.key(now)
-            expiredCount = 0
-            errorMessage = nil
-        } catch {
-            errorMessage = "期間外の記録を整理できませんでした。"
         }
     }
 }
@@ -1631,85 +1630,270 @@ private struct SettingsRowLabel: View {
 
 // MARK: バックアップ
 
-/// バックアップファイルの中身。端末に保存している全項目をそのまま持つ
-/// 全ての記録を1つのファイルに書き出し、共有シートで保存先を選んでもらう
-private struct BackupExportRow: View {
-    @Environment(\.modelContext) private var modelContext
-    @State private var shareURL: URL?
-    @State private var errorMessage: String?
-    @State private var isExporting = false
+private struct AutomaticBackupRow: View {
+    @Environment(AutomaticBackup.self) private var backup
+    @Environment(RecordPlanStore.self) private var plans
+    @State private var choosingFolder = false
+    @State private var folderPickerFailed = false
 
     var body: some View {
-        Button(action: startExport) {
-            SettingsRowLabel(title: isExporting ? "書き出し中…" : "全ての記録を書き出す（バックアップ）",
-                             systemImage: "square.and.arrow.up",
-                             note: "機種変更のときは、このファイルを新しい端末で読み込みます",
-                             busy: isExporting)
-        }
-        .disabled(isExporting)
-        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { cleanup() } })) {
-            if let shareURL {
-                ActivityView(activityItems: [shareURL]).ignoresSafeArea()
-                    .opaqueSheetBackground(.systemBackground)
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { backup.bookmark != nil }, set: { enabled in
+                // 初回だけファイルの選択画面を開き、保存先が決まったら有効にする
+                if enabled { choosingFolder = true } else { backup.stop() }
+            })) {
+                SettingsRowLabel(title: "iCloud Driveに自動バックアップ", systemImage: "icloud.and.arrow.up",
+                                 busy: backup.isSaving)
+            }
+            Text("アプリの使用中に、変更があれば1日1回まで保存します。最新\(AutomaticBackup.generationCount)世代を残します。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if backup.bookmark != nil || backup.failed {
+                if let name = backup.folderName {
+                    Text("保存先：\(name)").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let date = backup.lastSavedAt {
+                    Text("最終書き出し：\(date.formatted(.dateTime.year().month().day().hour().minute()))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if backup.failed {
+                    Text("自動バックアップを保存できませんでした。保存先を確認してください。")
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                Button("保存先のフォルダを選ぶ") { choosingFolder = true }
+                    .buttonStyle(.borderless)
+            } else {
+                Text("オンにするときに、iCloud Driveのフォルダを選んでください。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .alert("書き出せませんでした", isPresented: Binding(get: { errorMessage != nil },
-                                                    set: { if !$0 { errorMessage = nil } })) {
+        .disabled(backup.isSaving)
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            guard plans.plan == .plus else { return }
+            switch result {
+            case .success(let folder): backup.chooseFolder(folder)
+            case .failure: folderPickerFailed = true
+            }
+        }
+        .alert("保存先のフォルダを選べませんでした", isPresented: $folderPickerFailed) {
             Button("OK", role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
         }
     }
+}
 
-    private func startExport() {
-        guard !isExporting else { return }
-        isExporting = true
-        Task {
-            do {
-                // modelContext はメインアクターのため、読み出しはここで行う
-                let backup = try SokoneBackup.snapshot(in: modelContext)
-                // JSON への変換とファイル書き込みは画面を止めないよう裏で行う
-                shareURL = try await Task.detached(priority: .userInitiated) {
-                    let encoder = JSONEncoder()
-                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    let data = try encoder.encode(backup)
-                    let formatter = DateFormatter()
-                    // ファイル名は端末の言語・暦の設定に左右されず、西暦の数字で付ける
-                    formatter.locale = Locale(identifier: "en_US_POSIX")
-                    formatter.calendar = Calendar(identifier: .gregorian)
-                    formatter.dateFormat = "yyyyMMdd_HHmmss"
-                    let url = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("Sokone_Backup_\(formatter.string(from: .now))")
-                        .appendingPathExtension("json")
-                    try data.write(to: url, options: [.atomic])
-                    return url
-                }.value
-            } catch {
-                errorMessage = error.localizedDescription
+/// 全記録をファイルに保存し、利用者が指定した場合だけ端末側を整理する
+struct BackupExportRow: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(RecordPlanStore.self) private var plans
+    let overLimit: RecordPlanStore.Offer?
+
+    init(overLimit: RecordPlanStore.Offer? = nil) {
+        self.overLimit = overLimit
+    }
+
+    @State private var compress = false
+    @State private var isPreparing = false
+    @State private var confirmingCompression = false
+    @State private var isPresentingExporter = false
+    @State private var export: PreparedExport?
+    @State private var notice: Notice?
+
+    private struct PreparedExport {
+        let document: BackupDocument
+        let backup: SokoneBackup
+        let compressionPlan: RecordPlan?
+    }
+
+    private struct Notice: Identifiable {
+        let id = UUID()
+        let title: LocalizedStringKey
+        let message: Text
+        var closesLimitSheet = false
+    }
+
+    private var compressionPlan: RecordPlan? {
+        overLimit?.plan ?? (compress ? plans.plan : nil)
+    }
+
+    private func canCompress(for plan: RecordPlan) -> Bool {
+        // 書き出し中に有効なプランが変わった場合は、別の上限で削除しない
+        guard plans.plan == plan,
+              plan == .plus || plans.canConfirmFreePlan else { return false }
+        return overLimit == nil || plan.recordLimitPerProduct != nil
+    }
+
+    private func keepCount(for plan: RecordPlan) -> Int { plan.recordLimitPerProduct ?? 100 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            exportButton
+            // 全プランのバックアップセルに同じ圧縮スイッチを置く
+            if overLimit == nil {
+                compressionControls
             }
-            isExporting = false
+        }
+        .disabled(isPreparing || export != nil)
+    }
+
+    private var compressionControls: some View {
+        let plan = plans.plan
+        let count = keepCount(for: plan)
+        let countLabel: LocalizedStringKey = "商品ごとに\(count)件"
+        return VStack(alignment: .trailing, spacing: 8) {
+            Toggle(isOn: $compress) {
+                Text("記録を圧縮する")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            // スイッチがオフでも、圧縮したときに残す件数を確認できるようにする
+            Text(countLabel)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if compress && !canCompress(for: plan) {
+                Text("購入状況を確認してから圧縮できます。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
-    private func cleanup() {
-        // 共有を終えたら一時ファイルを消す
-        if let shareURL { try? FileManager.default.removeItem(at: shareURL) }
-        shareURL = nil
+    private var exportButton: some View {
+        Button {
+            if compressionPlan != nil {
+                confirmingCompression = true
+            } else {
+                startExport(keeping: nil)
+            }
+        } label: {
+            if let overLimit, let limit = overLimit.plan.recordLimitPerProduct {
+                SettingsRowLabel(title: isPreparing ? "書き出し中…" : "バックアップして\(limit)件に圧縮",
+                                 systemImage: "square.and.arrow.up", busy: isPreparing)
+            } else {
+                SettingsRowLabel(title: isPreparing ? "書き出し中…" : "全ての記録を書き出す（バックアップ）",
+                                 systemImage: "square.and.arrow.up",
+                                 note: "機種変更のときは、このファイルを新しい端末で読み込みます",
+                                 busy: isPreparing)
+            }
+        }
+        // 圧縮は、ファイルの保存に進む前に削除範囲と以後の動作を確認する
+        .buttonStyle(.plain)
+        .disabled(compressionPlan.map { !canCompress(for: $0) } ?? false)
+        .alert("バックアップ後に記録を圧縮しますか？", isPresented: $confirmingCompression,
+               presenting: compressionPlan) { plan in
+            Button("書き出して圧縮", role: .destructive) {
+                if canCompress(for: plan) { startExport(keeping: plan) }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { plan in
+            let count = keepCount(for: plan)
+            if let overLimit {
+                Text("全記録をファイルに保存してから、「\(overLimit.productName)」の記録だけを新しい順に\(count)件残します。その後は上限に達した商品の記録を追加するたびに、その商品の最も古い1件を削除します。")
+            } else {
+                Text("保存が完了すると、端末には商品ごとに新しい順に\(count)件を残します。削除する記録もバックアップから読み込めます。")
+            }
+        }
+        .fileExporter(isPresented: $isPresentingExporter, document: export?.document,
+                      contentTypes: [.json], defaultFilename: backupFilename,
+                      onCompletion: finishExport, onCancellation: { export = nil })
+        .alert(item: $notice) { notice in
+            Alert(title: Text(notice.title), message: notice.message, dismissButton: .default(Text("OK")) {
+                if notice.closesLimitSheet { plans.offer = nil }
+            })
+        }
+    }
+
+    private var backupFilename: String {
+        let formatter = DateFormatter()
+        // ファイル名の日付を端末の言語や暦によらず西暦でそろえる
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return "Sokone_Backup_\(formatter.string(from: export?.backup.exportedAt ?? .now))"
+    }
+
+    private func startExport(keeping plan: RecordPlan?) {
+        guard !isPreparing, export == nil else { return }
+        isPreparing = true
+        Task {
+            defer { isPreparing = false }
+            do {
+                // 記録を削除する前に、全データを同じ時点で取得する
+                let backup = try SokoneBackup.snapshot(in: modelContext)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    // 圧縮の照合には、写真の参照を補う前のスナップショットを使う
+                    try backup.exportData()
+                }.value
+                export = PreparedExport(document: BackupDocument(data: data), backup: backup, compressionPlan: plan)
+                isPresentingExporter = true
+            } catch {
+                notice = .init(title: "書き出せませんでした", message: Text(verbatim: error.localizedDescription))
+            }
+        }
+    }
+
+    private func finishExport(_ result: Result<URL, Error>) {
+        defer { export = nil }
+        switch result {
+        case .success:
+            // ファイル保存と対象プランの確認がそろってから端末側を整理する
+            guard let export, let plan = export.compressionPlan else { return }
+            guard canCompress(for: plan) else {
+                notice = .init(title: "バックアップを保存しました",
+                               message: Text("プランの状態が変わったため、圧縮は行われませんでした。"))
+                return
+            }
+            let reducesToLimit = overLimit != nil
+            compress = false
+            do {
+                let deleted = try export.backup.compressRecords(in: modelContext, keeping: keepCount(for: plan),
+                                                                productID: overLimit?.productID)
+                if reducesToLimit {
+                    plans.choose(plan, confirmsRolling: true)
+                    let message: Text = plans.hasPendingRecordStart
+                        ? Text("古い記録を\(deleted)件整理しました。続けて新しい記録を入力できます。")
+                        : Text("古い記録を\(deleted)件整理しました。記録画面に戻って、もう一度「保存」を押してください。")
+                    notice = .init(title: "バックアップと圧縮が完了しました", message: message, closesLimitSheet: true)
+                } else {
+                    notice = .init(title: "バックアップを保存しました",
+                                   message: Text("端末から古い記録を\(deleted)件削除しました。"))
+                }
+            } catch SokoneBackup.CompressionError.recordsChanged {
+                notice = .init(title: "バックアップを保存しました",
+                               message: Text("書き出し中に記録が変更されたため、端末の記録は削除していません。もう一度お試しください。"))
+            } catch {
+                notice = .init(title: "バックアップを保存しました",
+                               message: Text("端末の記録を圧縮できませんでした。記録は端末に残っています。"))
+            }
+        case .failure(let error):
+            notice = .init(title: "書き出せませんでした", message: Text(verbatim: error.localizedDescription))
+        }
+    }
+}
+
+private struct BackupDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        // 完成済みのバックアップをファイルの保存先に渡す
+        FileWrapper(regularFileWithContents: data)
     }
 }
 
 /// バックアップを読み込む。同じ記録は上書きし、無い記録は追加する
 private struct BackupImportRow: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(RecordPlanStore.self) private var recordPlans
     @State private var isPresentingImporter = false
     @State private var result: ImportResult?
-    @State private var pendingImport: PendingImport?
-
-    private struct PendingImport {
-        let backup: SokoneBackup
-        let cutoff: Int
-        let expiredCount: Int
-    }
 
     private struct ImportResult: Identifiable {
         let id = UUID()
@@ -1729,31 +1913,13 @@ private struct BackupImportRow: View {
                 guard let url = urls.first else { return }
                 do {
                     let backup = try SokoneBackup.decode(readData(from: url))
-                    let cutoff = RecordRetention.cutoff()
-                    let expiredCount = backup.expiredRecordCount(before: cutoff)
-                    if 0 < expiredCount {
-                        // 保存期間外の件数を示し、確認するまで取り込みを始めない
-                        pendingImport = .init(backup: backup, cutoff: cutoff, expiredCount: expiredCount)
-                    } else {
-                        importBackup(backup, cutoff: cutoff, excluded: 0)
-                    }
+                    importBackup(backup)
                 } catch {
                     result = .init(title: "読み込めませんでした", message: error.localizedDescription)
                 }
             case .failure(let error):
                 result = .init(title: "読み込めませんでした", message: error.localizedDescription)
             }
-        }
-        .confirmationDialog("保存期間より古い記録があります", isPresented: Binding(
-            get: { pendingImport != nil },
-            set: { if !$0 { pendingImport = nil } }
-        ), titleVisibility: .visible, presenting: pendingImport) { pending in
-            Button("過去3年分を読み込む") {
-                importBackup(pending.backup, cutoff: pending.cutoff, excluded: pending.expiredCount)
-            }
-            Button("キャンセル", role: .cancel) {}
-        } message: { pending in
-            Text("3年より前の価格記録が\(pending.expiredCount)件あります。これらを除いた価格記録と、商品・店舗・タグを読み込みます。バックアップファイルと端末にある古い記録はそのままです。")
         }
         .alert(item: $result) { result in
             Alert(title: Text(result.title), message: Text(result.message), dismissButton: .default(Text("OK")))
@@ -1777,27 +1943,16 @@ private struct BackupImportRow: View {
         return try Data(contentsOf: temporaryURL)
     }
 
-    private func importBackup(_ backup: SokoneBackup, cutoff: Int, excluded: Int) {
+    private func importBackup(_ backup: SokoneBackup) {
         do {
-            let stats = try backup.restore(in: modelContext, keepingRecordsFrom: cutoff)
-            var message = "商品 \(stats.productCount)件・店舗 \(stats.storeCount)件\n\n価格の記録 \(stats.recordAdded + stats.recordUpdated)件（追加 \(stats.recordAdded)・上書き \(stats.recordUpdated)）"
-            if 0 < excluded { message += "\n保存期間外のため除外 \(excluded)件" }
+            // 価格記録は日付にかかわらず復元する
+            let stats = try backup.restore(in: modelContext, plan: recordPlans.plan)
+            let message = "商品 \(stats.productCount)件・店舗 \(stats.storeCount)件\n\n記録 \(stats.recordAdded + stats.recordUpdated)件（追加 \(stats.recordAdded)・上書き \(stats.recordUpdated)）"
             result = .init(title: "読み込みました", message: message)
         } catch {
             result = .init(title: "読み込めませんでした", message: error.localizedDescription)
         }
     }
-}
-
-/// 共有シート
-private struct ActivityView: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 // MARK: アプリについて

@@ -62,14 +62,15 @@ struct CatalogPicker<Editor: View>: View {
     private let selectionNote: LocalizedStringKey?
     private let helpText: LocalizedStringKey?
     let onSelect: (UUID) -> Void
-    /// 名前だけで登録して ID を返す。失敗時は nil（追加画面で入力し直す）
-    let onCreate: (String) -> UUID?
+    let checkAddition: () throws -> Void
     let editor: (CatalogEditRequest) -> Editor
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var capsuleHeight: CGFloat = 32
     @State private var search = ""
+    @State private var additionLimit: CatalogRegistrationLimit?
+    @State private var showingCountError = false
     @State private var path: [Destination] = []
     @State private var sheetHeight = CatalogSheetHeight()
     private let addIconName = "plus.circle.fill"
@@ -78,7 +79,7 @@ struct CatalogPicker<Editor: View>: View {
          selected: UUID? = nil, selectionNote: LocalizedStringKey? = nil,
          helpText: LocalizedStringKey? = nil,
          onSelect: @escaping (UUID) -> Void,
-         onCreate: @escaping (String) -> UUID?,
+         checkAddition: @escaping () throws -> Void,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
         self.choices = choices
@@ -87,7 +88,7 @@ struct CatalogPicker<Editor: View>: View {
         self.selectionNote = selectionNote
         self.helpText = helpText
         self.onSelect = onSelect
-        self.onCreate = onCreate
+        self.checkAddition = checkAddition
         self.editor = editor
     }
 
@@ -96,11 +97,14 @@ struct CatalogPicker<Editor: View>: View {
         (fixedChoice.map { [$0] } ?? []) + choices.filter { !$0.archived || $0.id == selected }
     }
     private var keyword: String { searchKey(search) }
-    private var canAdd: Bool { !keyword.isEmpty && !available.contains { searchKey($0.name) == keyword } }
 
     var body: some View {
         NavigationStack(path: $path) {
             pickerPage
+                .catalogLimitAlert("店舗登録の上限", limit: $additionLimit)
+                .alert("表示中の店舗数を確認できませんでした", isPresented: $showingCountError) {
+                    Button("OK", role: .cancel) {}
+                }
                 .navigationDestination(for: Destination.self, destination: destinationPage)
         }
         .opaqueSheetBackground()
@@ -241,9 +245,22 @@ struct CatalogPicker<Editor: View>: View {
     private var searchBar: some View {
         // 商品・タグと同じ検索欄を使い、Enterによる既存候補の選択は引き継ぐ
         CatalogSearchBar(text: $search, focused: $searchFocused, searchLabel: "\(title)を探して無ければ追加",
-                         addLabel: "\(title)を追加", canAdd: canAdd, onSubmit: submit, onAdd: add)
+                         addLabel: "\(title)を追加", onSubmit: submit, onAdd: openAddition)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
+    }
+
+    private func openAddition() {
+        // 店舗の追加画面へ進む前に、表示中の登録枠を確認する
+        searchFocused = false
+        do {
+            try checkAddition()
+            open(.add(clean(search)))
+        } catch let limit as CatalogRegistrationLimit {
+            additionLimit = limit
+        } catch {
+            showingCountError = true
+        }
     }
 
     private func candidateContent(_ visible: [CatalogChoice], in available: [CatalogChoice]) -> some View {
@@ -262,18 +279,13 @@ struct CatalogPicker<Editor: View>: View {
         Group {
             if visible.isEmpty {
                 // 追加ボタンと同じアイコンを案内文に埋め込む
-                if canAdd {
-                    let addIcon = Text(Image(systemName: addIconName)).foregroundColor(.accentColor)
-                    Text("\(addIcon)をタップすれば追加できます")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .accessibilityLabel("追加ボタンをタップすれば追加できます")
-                } else {
-                    Text("名前を入力すると\(title)を追加できます")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                let addIcon = Text(Image(systemName: addIconName)).foregroundColor(.accentColor)
+                Text("\(addIcon)をタップすれば追加できます")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .accessibilityLabel("追加ボタンをタップすれば追加できます")
             } else {
                 // 候補を空き幅に繰り上げず、折り返し後も利用件数順を保つ
                 AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: CompactCatalogSpacing.vertical,
@@ -302,18 +314,6 @@ struct CatalogPicker<Editor: View>: View {
         let visible = matchingChoices(in: available)
         if let choice = available.first(where: { searchKey($0.name) == keyword }) ?? (visible.count == 1 ? visible.first : nil) {
             onSelect(choice.id)
-        }
-    }
-
-    /// 詳細は入力せず名前だけで即保存して選ぶ。16字を超えるなど保存できないときは追加画面を開く
-    private func add() {
-        searchFocused = false
-        let name = clean(search)
-        if (1...16).contains(name.count), let id = onCreate(name) {
-            search = ""
-            onSelect(id)
-        } else {
-            open(.add(name))
         }
     }
 

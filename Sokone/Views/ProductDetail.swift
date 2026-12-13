@@ -52,7 +52,7 @@ struct ProductDetail: View {
             }
             Section {
                 if storePrices.isEmpty {
-                    Text("価格の記録がありません").foregroundStyle(.secondary)
+                    Text("記録がありません").foregroundStyle(.secondary)
                 } else {
                     ForEach(storePrices, id: \.latest.id) { item in
                         recordRow(item.latest) {
@@ -82,7 +82,7 @@ struct ProductDetail: View {
                 savedRecordsAwaitingQuery.removeValue(forKey: id)
             }
         }
-        .confirmationDialog("この価格記録を削除しますか？", isPresented: $showDelete, titleVisibility: .visible) {
+        .confirmationDialog("この記録を削除しますか？", isPresented: $showDelete, titleVisibility: .visible) {
             deleteActions
         }
     }
@@ -124,11 +124,20 @@ struct ProductDetail: View {
 
     // 店舗別の価格一覧からも、履歴と同じように元の記録を編集・削除できる
     private func recordRow(_ record: PriceRecord) -> some View {
-        recordRow(record) { RecordSummary(record: record, store: storeName(record.storeID)) }
+        recordRow(record, showsPhoto: true) { RecordSummary(record: record, store: storeName(record.storeID)) }
     }
 
-    private func recordRow(_ record: PriceRecord, @ViewBuilder label: () -> some View) -> some View {
-        NavigationLink(value: Page.editRecord(record.id), label: label)
+    private func recordRow<RowLabel: View>(_ record: PriceRecord, showsPhoto: Bool = false,
+                                           @ViewBuilder label: @escaping () -> RowLabel) -> some View {
+        Group {
+            if showsPhoto, !record.photoReferences.isEmpty {
+                RecordPhotoAccessoryRow(record: record) {
+                    HistoryRecordEditButton(open: { path.append(Page.editRecord(record.id)) }, label: label)
+                }
+            } else {
+                NavigationLink(value: Page.editRecord(record.id), label: label)
+            }
+        }
         .swipeActions {
             Button("削除", role: .destructive) {
                 deleteCandidate = record
@@ -167,41 +176,39 @@ struct ProductDetail: View {
         let records = visibleRecords
         let history = overviewHistory.snapshot(for: records)
         let stats = overviewHistory.stats(for: history, endingOn: RecordDay.key(.now), includingDay: true)
-        return ScrollViewReader { scroll in
-            Form {
+        return Form {
+            Section {
+                PriceHistoryChart(history: history, stores: stores, onBubble: { chartBubble = $0 })
+            } header: {
+                panelHeading("価格の推移")
+            }
+            if let latest = history.records.first(where: { history.prices[$0.id] != nil }), let price = history.prices[latest.id] {
                 Section {
-                    PriceHistoryChart(history: history, stores: stores, onBubble: { chartBubble = $0 })
+                    PriceComparison(price: price, stats: overviewHistory.stats(for: history, endingOn: latest.day, includingDay: false))
+                    Text("\(RecordDay.label(latest.day)) · \(storeName(latest.storeID))")
+                        .font(.footnote).foregroundStyle(.secondary)
                 } header: {
-                    panelHeading("価格の推移")
+                    panelHeading("直近の価格")
                 }
-                if let latest = history.records.first(where: { history.prices[$0.id] != nil }), let price = history.prices[latest.id] {
-                    Section {
-                        PriceComparison(price: price, stats: overviewHistory.stats(for: history, endingOn: latest.day, includingDay: false))
-                        Text("\(RecordDay.label(latest.day)) · \(storeName(latest.storeID))")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } header: {
-                        panelHeading("直近の価格")
-                    }
-                }
-                if let minimum = stats.minimum {
-                    Section {
-                        LabeledContent("最安値", value: yen(minimum))
-                        if let median = stats.median { LabeledContent("中央値", value: yen(median)) }
-                    } header: {
-                        panelHeading("過去90日間")
-                    }
-                }
+            }
+            if let minimum = stats.minimum {
                 Section {
-                    if let listPrice = product.listPrice { LabeledContent("定価（税抜）", value: yen(listPrice)) }
-                    if product.archived { Label("アーカイブ（非表示）", systemImage: "archivebox") }
-                    Button("商品を編集", systemImage: "pencil") { editProduct = true }
+                    LabeledContent("最安値", value: yen(minimum))
+                    if let median = stats.median { LabeledContent("中央値", value: yen(median)) }
                 } header: {
-                    panelHeading("商品情報")
+                    panelHeading("過去90日間")
                 }
-                if !records.isEmpty {
-                    PagedRecordSection(rows: records, scroll: scroll, top: { EmptyView() }) { record in
-                        recordRow(record)
-                    }
+            }
+            Section {
+                if let listPrice = product.listPrice { LabeledContent("定価（税抜）", value: yen(listPrice)) }
+                if product.archived { Label("アーカイブ（非表示）", systemImage: "archivebox") }
+                Button("商品を編集", systemImage: "pencil") { editProduct = true }
+            } header: {
+                panelHeading("商品情報")
+            }
+            if !records.isEmpty {
+                PagedRecordSection(rows: records, top: { EmptyView() }) { record in
+                    recordRow(record)
                 }
             }
         }
@@ -212,7 +219,7 @@ struct ProductDetail: View {
         .sheet(isPresented: $editProduct) {
             ProductEditor(product: product).opaqueSheetBackground()
         }
-        .confirmationDialog("この価格記録を削除しますか？", isPresented: $showDelete, titleVisibility: .visible) {
+        .confirmationDialog("この記録を削除しますか？", isPresented: $showDelete, titleVisibility: .visible) {
             deleteActions
         }
     }
@@ -227,7 +234,7 @@ struct ProductDetail: View {
             try context.deletePriceRecord(record)
             savedRecordsAwaitingQuery.removeValue(forKey: id)
         } catch {
-            self.error = "価格記録を削除できませんでした"
+            self.error = "記録を削除できませんでした"
         }
     }
 }
@@ -392,7 +399,7 @@ private func priceRecordEditor(_ record: PriceRecord?) -> some View {
         PriceEditor(record: record) { EmptyView() }
     } else {
         ContentUnavailableView("入力明細を開けません", systemImage: "exclamationmark.triangle")
-            .navigationTitle("価格記録")
+            .navigationTitle("記録")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
     }
@@ -430,6 +437,8 @@ struct ChartDayDetails<RecordContent: View>: View {
     var comparison: PriceHistoryChart.Comparison? = nil
     var comparisonStoreName: String? = nil
     var comparisonMemo: String? = nil
+    var comparisonPhotos: [RecordPhotoReference] = []
+    var onRemoveComparisonPhoto: ((RecordPhotoReference) -> Void)? = nil
     @ViewBuilder let recordContent: (PriceRecord, ChartDayDetailRow) -> RecordContent
     @Environment(\.colorScheme) private var colorScheme
 
@@ -440,15 +449,19 @@ struct ChartDayDetails<RecordContent: View>: View {
                 .accessibilityAddTraits(.isHeader)
             // 日付を選んだときは、すでに価格順に並べたその日の記録だけを読む
             ForEach(history.recordsByDay[day] ?? []) { record in
-                recordContent(record, ChartDayDetailRow(
-                    title: Text(storeNames[record.storeID] ?? Store.unknownName), memo: record.memo,
-                    price: history.prices[record.id], wasPurchased: record.wasPurchased
-                ))
+                RecordPhotoAccessoryRow(record: record) {
+                    recordContent(record, ChartDayDetailRow(
+                        title: Text(storeNames[record.storeID] ?? Store.unknownName), memo: record.memo,
+                        price: history.prices[record.id], wasPurchased: record.wasPurchased
+                    ))
+                }
             }
             if let comparison, comparison.day == day {
                 // 編集中のメモも保存済みの記録と同じ行で全文表示する
-                ChartDayDetailRow(title: comparisonTitle, memo: comparisonMemo,
-                                  price: comparison.price, wasPurchased: comparison.wasPurchased)
+                RecordPhotoAccessoryRow(references: comparisonPhotos, onRemove: onRemoveComparisonPhoto) {
+                    ChartDayDetailRow(title: comparisonTitle, memo: comparisonMemo,
+                                      price: comparison.price, wasPurchased: comparison.wasPurchased)
+                }
             }
         }
     }
@@ -521,11 +534,13 @@ struct PurchasePriceHistory: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(RecordPlanStore.self) private var plans
     @Query private var records: [PriceRecord]
     @Query(sort: \Store.name) private var stores: [Store]
     @State private var historyCache = PriceHistoryCache()
     @State private var orderedRecordCache = LastComputedValue<SortKey, [RecordRow]>()
     @State private var sortOption: SortOption = .date
+    @State private var recordDestination: RecordDestination?
     @State private var selectedChartDays: [Int] = []
     @State private var ascending = false
     let product: Product
@@ -549,81 +564,87 @@ struct PurchasePriceHistory: View {
         // 買い値は全履歴から購入済みの最新記録を選ぶ
         let latestPurchase = history.records.first(where: \.hasComparablePurchase).flatMap { history.prices[$0.id] }
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
-        // 並べ替えは全件に適用し、一覧には現在のページだけを渡す
+        // 全件を並べ替えた結果から、先頭の表示範囲を順に広げる
         let orderedRows = sortedRows(in: history)
-        ScrollViewReader { scroll in
-            List {
-                Section {
-                    HStack(spacing: 8) {
-                        ProductSummary(name: product.name, memo: product.memo)
-                        Button(action: onEditProduct) {
-                            // 編集アイコンの右に矢印を並べ、まとめてタップできるようにする
-                            HStack(spacing: 6) {
-                                Image(systemName: "square.and.pencil")
-                                    .font(.footnote)
-                                Image(systemName: "chevron.forward")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
+        List {
+            Section {
+                HStack(spacing: 8) {
+                    ProductSummary(name: product.name, memo: product.memo)
+                    Button(action: onEditProduct) {
+                        // 編集アイコンの右に矢印を並べ、まとめてタップできるようにする
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.pencil")
+                                .font(.footnote)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("商品を編集")
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                     }
-                    if !product.archived {
-                        // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
-                        Button(action: onAddRecord) {
-                            Label {
-                                Text("今日の価格を記録する").oneLineName()
-                            } icon: {
-                                Image(systemName: "plus.circle.fill")
-                            }
-                        }
-                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("商品を編集")
                 }
-                Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        chartSummary(latestPurchase: latestPurchase, ceiling: reference.buyTimeCeiling)
-                        RecentPriceChart(history: history, reference: reference) {
-                            selectedChartDays = $0
+                if !product.archived {
+                    // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
+                    Button(action: onAddRecord) {
+                        Label {
+                            Text("今日の価格を記録する").oneLineName()
+                        } icon: {
+                            Image(systemName: "plus.circle.fill")
                         }
                     }
-                    ChartDayDetails(days: selectedChartDays, history: history, stores: stores) { record, label in
-                        NavigationLink(value: RecordDestination(id: record.id)) { label }
-                    }
-                } header: {
-                    // 価格の推移パネルに税込価格であることを示す
-                    panelHeading("税込価格")
-                }
-                PagedRecordSection(rows: orderedRows, scroll: scroll, resetID: AnyHashable(sortSelection), top: {
-                    if orderedRows.isEmpty {
-                        Text("価格の記録がありません").foregroundStyle(.secondary)
-                    } else {
-                        sortButtons
-                    }
-                }) { row in
-                    NavigationLink(value: RecordDestination(id: row.id)) {
-                        recordLabel(row, storeName: storeNames[row.record.storeID] ?? Store.unknownName)
-                    }
-                    // 上下の余白を詰めて、一度に多くの記録を見られるようにする
-                    .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
                 }
             }
-            .listStyle(.insetGrouped)
-            .sokoneListBackground()
-            // 見出しの前後を詰め、行の高さは見出しの文字サイズに合わせる
-            .listSectionSpacing(.custom(4))
-            .environment(\.defaultMinListHeaderHeight, 0)
-            // 見出しの無い最初のパネルは、記録の編集と同じくナビゲーションバーの直下から始める
-            .contentMargins(.top, 0, for: .scrollContent)
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    chartSummary(latestPurchase: latestPurchase, ceiling: reference.buyTimeCeiling)
+                    RecentPriceChart(history: history, reference: reference) {
+                        selectedChartDays = $0
+                    }
+                }
+                ChartDayDetails(days: selectedChartDays, history: history, stores: stores) { record, label in
+                    HistoryRecordEditButton(open: { recordDestination = RecordDestination(id: record.id) }) { label }
+                }
+            } header: {
+                // 価格の推移パネルに税込価格であることを示す
+                panelHeading("税込価格")
+            }
+            PagedRecordSection(rows: orderedRows, resetID: AnyHashable(sortSelection),
+                               moreTitle: sortOption == .date && !ascending ? "さらに過去を見る" : "続きを見る",
+                               countLabel: recordCountLabel, top: {
+                if orderedRows.isEmpty {
+                    Text("記録がありません").foregroundStyle(.secondary)
+                } else {
+                    sortButtons
+                }
+            }) { row in
+                recordListRow(row, storeName: storeNames[row.record.storeID] ?? Store.unknownName)
+                // 上下の余白を詰めて、一度に多くの記録を見られるようにする
+                .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+            }
         }
-        .navigationDestination(for: RecordDestination.self) { destination in
+        .listStyle(.insetGrouped)
+        .sokoneListBackground()
+        // 見出しの前後を詰め、行の高さは見出しの文字サイズに合わせる
+        .listSectionSpacing(.custom(4))
+        .environment(\.defaultMinListHeaderHeight, 0)
+        // 見出しの無い最初のパネルは、記録の編集と同じくナビゲーションバーの直下から始める
+        .contentMargins(.top, 0, for: .scrollContent)
+        .navigationDestination(item: $recordDestination) { destination in
             priceRecordEditor(records.first { $0.id == destination.id })
         }
         .navigationTitle("価格の推移")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+
+    private var recordCountLabel: LocalizedStringKey {
+        // 追加表示した行数にかかわらず、商品の全記録を数える
+        if let limit = plans.plan.recordLimitPerProduct {
+            return "\(records.count) / \(limit)件"
+        }
+        return "\(records.count)件"
     }
 
     private func chartSummary(latestPurchase: Decimal?, ceiling: Decimal?) -> some View {
@@ -714,102 +735,136 @@ struct PurchasePriceHistory: View {
         }
     }
 
-    private func recordLabel(_ row: RecordRow, storeName: String) -> some View {
+    private func recordListRow(_ row: RecordRow, storeName: String) -> some View {
         // 一覧ではメモの改行を空白に置き換え、店名に続けて1行に収める
         let memo = row.record.memo?.split(whereSeparator: \.isNewline).joined(separator: " ") ?? ""
         let storeAndMemo = memo.isEmpty ? storeName : "\(storeName)　\(memo)"
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline) {
-                RecordDateText(date: RecordDay.date(row.record.day))
-                Spacer(minLength: 8)
-                recordPriceLabel(row.price.map { yenText($0) } ?? Text(verbatim: "—"),
-                                 wasPurchased: row.record.wasPurchased)
+        let hasPhoto = !row.record.photoReferences.isEmpty
+        let photoHeight: CGFloat = 28
+        return Button {
+            recordDestination = RecordDestination(id: row.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline) {
+                    RecordDateText(date: RecordDay.date(row.record.day))
+                    Spacer(minLength: 8)
+                    recordPriceLabel(row.price.map { yenText($0) } ?? Text(verbatim: "—"),
+                                     wasPurchased: row.record.wasPurchased)
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: storeAndMemo)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, minHeight: hasPhoto ? photoHeight : 0, alignment: .leading)
+                    .padding(.trailing, hasPhoto ? 44 : 0)
             }
-            Text(verbatim: storeAndMemo)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            // 2行目の右端に独立したボタンを置き、タップで編集に遷移しないようにする
+            if hasPhoto {
+                RecordPhotoButton(record: row.record, height: photoHeight)
+            }
+        }
+    }
+
+}
+
+// 行の編集と写真ボタンを別々にタップできるようにする
+private struct HistoryRecordEditButton<Label: View>: View {
+    let open: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                label().frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
-private enum RecordPageAnchor { case start }
-
-// ページの状態を一覧に閉じ込め、ページ送りでグラフや全件の集計をやり直さない
+// 表示する件数を一覧内に持ち、続きを表示してもグラフを再集計しない
 private struct PagedRecordSection<Row: Identifiable, Top: View, RowView: View>: View {
     let rows: [Row]
-    let scroll: ScrollViewProxy
     var resetID: AnyHashable?
+    var moreTitle: LocalizedStringKey = "さらに過去を見る"
+    var countLabel: LocalizedStringKey?
     @ViewBuilder let top: () -> Top
     @ViewBuilder let rowContent: (Row) -> RowView
-    @State private var pageIndex = 0
+    @State private var requestedCount: Int?
+    #if DEBUG
+    @AppStorage(RecordListBatch.Size.debugPreferenceKey) private var pageSize: RecordListBatch.Size = .standard
+    #else
+    private let pageSize: RecordListBatch.Size = .standard
+    #endif
 
     var body: some View {
-        let page = RecordListPage(index: pageIndex, recordCount: rows.count)
+        let batch = RecordListBatch(requestedCount: requestedCount, recordCount: rows.count, size: pageSize)
         Section {
             top()
-            if 1 < page.count {
-                RecordPageControls(page: page, selection: $pageIndex)
-                    .id(RecordPageAnchor.start)
-            }
-            ForEach(rows[page.range], content: rowContent)
-            if 1 < page.count {
-                RecordPageControls(page: page, selection: $pageIndex)
+            ForEach(rows.prefix(batch.visibleCount), content: rowContent)
+            if let nextCount = batch.nextCount {
+                // 表示中の行を残したまま、並べ替え順に続きの行を追加する
+                Button {
+                    requestedCount = nextCount
+                } label: {
+                    // 件数と操作名をまとめ、幅が足りないときは同じ割合で縮める
+                    let count = Text("ここまで\(batch.visibleCount)件").foregroundColor(.secondary)
+                    let more = Text(moreTitle).foregroundColor(.accentColor)
+                    boundaryLabel(Text("\(count) \(more)")).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else if !rows.isEmpty {
+                // 全件を表示したときは、末尾に合計件数を示す
+                boundaryLabel(Text("全\(batch.visibleCount)件").foregroundColor(.secondary))
             }
         } header: {
-            panelHeading("記録一覧")
-        }
-        .onChange(of: resetID) { _, _ in pageIndex = 0 }
-        .onChange(of: page.count) { _, _ in pageIndex = page.index }
-        .onChange(of: page.index) { _, _ in
-            if 1 < page.count {
-                scroll.scrollTo(RecordPageAnchor.start, anchor: .top)
-            } else if let first = rows.first {
-                scroll.scrollTo(first.id, anchor: .top)
-            }
-        }
-    }
-}
-
-// 100件をスクロールしても、一覧の上端と下端のどちらからでも移動できる
-private struct RecordPageControls: View {
-    let page: RecordListPage
-    @Binding var selection: Int
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                selection = page.index - 1
-            } label: {
-                Label("前へ", systemImage: "chevron.backward")
-                    .oneLineName()
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .disabled(page.index == 0)
-
-            Text("\(page.index + 1) / \(page.count)ページ")
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .oneLineName()
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("全\(page.count)ページ中\(page.index + 1)ページ目")
-
-            Button {
-                selection = page.index + 1
-            } label: {
-                HStack(spacing: 4) {
-                    Text("次へ")
-                    Image(systemName: "chevron.forward").accessibilityHidden(true)
+            HStack(spacing: 8) {
+                panelHeading("記録一覧")
+                if let countLabel {
+                    Spacer(minLength: 0)
+                    Text(countLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .oneLineName()
                 }
-                .oneLineName()
-                .frame(minWidth: 44, minHeight: 44)
             }
-            .disabled(page.index + 1 == page.count)
         }
-        .font(.footnote)
-        .buttonStyle(.borderless)
+        .onChange(of: resetID) { _, _ in requestedCount = nil }
+        .onChange(of: pageSize) { _, _ in requestedCount = nil }
+    }
+
+    private func boundaryLabel(_ title: Text) -> some View {
+        HStack(spacing: 8) {
+            boundaryLine
+            title.oneLineName().layoutPriority(1)
+            boundaryLine
+        }
+        .font(.footnote.weight(.semibold))
+        .frame(minHeight: 44)
+    }
+
+    private var boundaryLine: some View {
+        Rectangle()
+            .fill(Color.secondary.opacity(0.25))
+            .frame(height: 1)
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
     }
 }
 
@@ -1077,7 +1132,7 @@ struct PriceHistoryChart: View {
                 calendarFilters(storeIDs: plot.storeIDs, records: plot.comparableRecords)
             }
             if points.isEmpty {
-                Text("この期間の価格記録はありません").foregroundStyle(.secondary)
+                Text("この期間の記録はありません").foregroundStyle(.secondary)
             } else {
                 if !showsRecentDays, let minimum = points.map(\.price).min() {
                     Text("表示中の底値 \(yen(minimum))").font(.headline)

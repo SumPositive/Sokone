@@ -3,19 +3,22 @@
 import Foundation
 import SwiftData
 
-struct SokoneBackup: Codable {
+struct SokoneBackup: Codable, Sendable {
     static let productName = "Sokone"
     static let currentVersion = 1
+    static let compressionRange = 10...1000
 
     var productName: String
     var version: Int
     var exportedAt: Date
+    // 写真に対応する前のバックアップを読み込んでも、端末にある添付は保持する
+    var includesPhotoReferences: Bool?
     var products: [ProductBackup]
     var tags: [TagBackup]
     var stores: [StoreBackup]
     var records: [RecordBackup]
 
-    struct ProductBackup: Codable {
+    struct ProductBackup: Codable, Sendable {
         var id: UUID
         var name: String
         var capacity: String
@@ -32,12 +35,12 @@ struct SokoneBackup: Codable {
         var archived: Bool
     }
 
-    struct TagBackup: Codable {
+    struct TagBackup: Codable, Sendable {
         var key: String
         var name: String
     }
 
-    struct StoreBackup: Codable {
+    struct StoreBackup: Codable, Sendable {
         var id: UUID
         var name: String
         var address: String
@@ -46,7 +49,7 @@ struct SokoneBackup: Codable {
         var pricingData: Data?
     }
 
-    struct RecordBackup: Codable {
+    struct RecordBackup: Codable, Sendable, Equatable {
         var id: UUID
         var productID: UUID
         var storeID: UUID
@@ -60,6 +63,19 @@ struct SokoneBackup: Codable {
         var isDirect: Bool
         var wasPurchased: Bool?
         var memo: String?
+        // 旧バックアップでは写真参照を省略できる
+        var photo: RecordPhotoReference?
+        var additionalPhotos: [RecordPhotoReference]?
+
+        // 旧形式と同じ場所に先頭の写真を残し、追加分を別に保持する
+        var photos: [RecordPhotoReference] {
+            get { (photo.map { [$0] } ?? []) + (additionalPhotos ?? []) }
+            set {
+                photo = newValue.first
+                let rest = Array(newValue.dropFirst())
+                additionalPhotos = rest.isEmpty ? nil : rest
+            }
+        }
         var calculationVersion: Int
         var createdAt: Date
     }
@@ -107,20 +123,24 @@ extension SokoneBackup.StoreBackup {
 
 extension SokoneBackup.RecordBackup {
     init(_ r: PriceRecord) {
+        let photos = r.photoReferences
         self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day, listPrice: r.listPrice,
                   inputData: r.inputData, resultData: r.resultData, quantity: r.quantity, total: r.total,
-                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased, memo: r.memo,
+                  effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased,
+                  memo: r.memo, photo: photos.first, additionalPhotos: 1 < photos.count ? Array(photos.dropFirst()) : nil,
                   calculationVersion: r.calculationVersion, createdAt: r.createdAt)
     }
 
     func makeRecord() -> PriceRecord {
-        PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
-                    inputData: inputData, resultData: resultData, quantity: quantity, total: total,
-                    effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased, memo: memo,
-                    calculationVersion: calculationVersion, createdAt: createdAt)
+        let record = PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
+                                 inputData: inputData, resultData: resultData, quantity: quantity, total: total,
+                                 effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased,
+                                 memo: memo, calculationVersion: calculationVersion, createdAt: createdAt)
+        record.photoReferences = photos
+        return record
     }
 
-    func apply(to r: PriceRecord) {
+    func apply(to r: PriceRecord, restoringPhoto: Bool = true) {
         // 取り込みで店舗や保存時刻が変わったら、元の端末内の測位結果を無効にする
         if r.storeID != storeID || r.createdAt != createdAt { r.storeLocationData = nil }
         r.productID = productID
@@ -135,6 +155,7 @@ extension SokoneBackup.RecordBackup {
         r.isDirect = isDirect
         r.wasPurchased = wasPurchased
         r.memo = PriceRecord.normalizedMemo(memo)
+        if restoringPhoto { r.photoReferences = photos }
         r.calculationVersion = calculationVersion
         r.createdAt = createdAt
     }
@@ -163,13 +184,12 @@ extension SokoneBackup {
     }
 
     enum RestoreError: LocalizedError, Equatable {
-        case notBackup, newerVersion, productLimit, duplicateEntries, invalidTag, brokenReference, invalidRecord
+        case notBackup, newerVersion, duplicateEntries, invalidTag, brokenReference, invalidRecord
 
         var errorDescription: String? {
             switch self {
             case .notBackup: String(localized: "底値メモのバックアップではありません")
             case .newerVersion: String(localized: "新しいバージョンの底値メモで書き出したファイルです\n\nアプリを更新してから読み込んでください")
-            case .productLimit: Product.registrationLimitMessage
             case .duplicateEntries: String(localized: "バックアップに同じIDのデータが複数あります")
             case .invalidTag: String(localized: "タグ名と検索用の名前が一致しないデータがあります")
             case .brokenReference: String(localized: "見つからない商品や店舗を参照する記録があります")
@@ -181,10 +201,33 @@ extension SokoneBackup {
     static func snapshot(in context: ModelContext) throws -> SokoneBackup {
         // 測位結果を含めず、現在の保存形式のまま書き出す
         try SokoneBackup(productName: productName, version: currentVersion, exportedAt: .now,
+                         includesPhotoReferences: true,
                          products: context.fetch(FetchDescriptor<Product>()).map(ProductBackup.init),
                          tags: context.fetch(FetchDescriptor<ProductTag>()).map { TagBackup(key: $0.key, name: $0.name) },
                          stores: context.fetch(FetchDescriptor<Store>()).map(StoreBackup.init),
                          records: context.fetch(FetchDescriptor<PriceRecord>()).map(RecordBackup.init))
+    }
+
+    // 保存済みの値だけを使い、手動・自動ともメインアクターの外でJSONに変換する
+    nonisolated func exportData() throws -> Data {
+        var export = self
+        let localIDs = Set(export.records.flatMap(\.photos)
+            .filter { $0.cloudIdentifier == nil }.map(\.localIdentifier))
+        let cloudIDs = RecordPhotoLibrary.cloudIdentifiers(for: Array(localIDs))
+        if !cloudIDs.isEmpty {
+            for index in export.records.indices {
+                export.records[index].photos = export.records[index].photos.map { photo in
+                    var updated = photo
+                    if updated.cloudIdentifier == nil {
+                        updated.cloudIdentifier = cloudIDs[photo.localIdentifier]
+                    }
+                    return updated
+                }
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(export)
     }
 
     static func decode(_ data: Data) throws -> SokoneBackup {
@@ -194,16 +237,49 @@ extension SokoneBackup {
         return backup
     }
 
-    func expiredRecordCount(before cutoff: Int) -> Int {
-        records.lazy.filter { $0.day < cutoff }.count
+    enum CompressionError: Error, Equatable {
+        case invalidCount, pendingChanges, recordsChanged
     }
 
-    static func restore(_ data: Data, in context: ModelContext,
+    func compressRecords(in context: ModelContext, keeping count: Int, productID: UUID? = nil,
+                         persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> Int {
+        guard Self.compressionRange.contains(count) else { throw CompressionError.invalidCount }
+        // 圧縮が失敗しても、別の操作の変更を巻き戻さない
+        guard !context.hasChanges else { throw CompressionError.pendingChanges }
+        let backedUp = try Self.index(records, by: \.id)
+        var descriptor = FetchDescriptor<PriceRecord>(sortBy: [SortDescriptor(\PriceRecord.day, order: .reverse),
+                                                              SortDescriptor(\PriceRecord.createdAt, order: .reverse)])
+        if let productID { descriptor.predicate = #Predicate { $0.productID == productID } }
+        let current = try context.fetch(descriptor)
+        var counts: [UUID: Int] = [:]
+        let candidates = current.filter { record in
+            counts[record.productID, default: 0] += 1
+            return count < counts[record.productID, default: 0]
+        }
+        let removable: [PriceRecord]
+        if productID != nil {
+            // 対象商品を上限まで減らすときは、削除候補がすべてファイルに含まれることを確認する
+            guard candidates.allSatisfy({ backedUp[$0.id] == RecordBackup($0) }) else {
+                throw CompressionError.recordsChanged
+            }
+            removable = candidates
+        } else {
+            // まとめて圧縮するときは、書き出し中に追加・変更された記録を残す
+            removable = candidates.filter { backedUp[$0.id] == RecordBackup($0) }
+        }
+        guard !removable.isEmpty else { return 0 }
+        return try context.performCatalogMutation(.records, persist: persist) { _ in
+            for record in removable { context.delete(record) }
+            return removable.count
+        }
+    }
+
+    static func restore(_ data: Data, in context: ModelContext, plan: RecordPlan,
                         persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
-        try decode(data).restore(in: context, persist: persist)
+        try decode(data).restore(in: context, plan: plan, persist: persist)
     }
 
-    func restore(in context: ModelContext, keepingRecordsFrom cutoff: Int? = nil,
+    func restore(in context: ModelContext, plan: RecordPlan,
                  persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
         let backup = self
         // 一覧の取得や検証を済ませるまで、既存のデータは変更しない
@@ -220,18 +296,15 @@ extension SokoneBackup {
             throw RestoreError.invalidTag
         }
 
-        var archiveStates = products.mapValues(\.archived)
-        let activeCount = archiveStates.values.lazy.filter { !$0 }.count
-        archiveStates.merge(incomingProducts.mapValues(\.archived)) { _, new in new }
-        guard archiveStates.values.lazy.filter({ !$0 }).count <= max(activeCount, Product.registrationLimit) else {
-            throw RestoreError.productLimit
+        if let limit = plan.catalogLimit {
+            try Self.validateCatalogLimit(.product, limit: limit, existing: products.mapValues(\.archived),
+                                          incoming: incomingProducts.mapValues(\.archived))
+            try Self.validateCatalogLimit(.store, limit: limit, existing: stores.mapValues(\.archived),
+                                          incoming: incomingStores.mapValues(\.archived))
         }
-
+        let productIDs = Set(products.keys).union(incomingProducts.keys)
         let storeIDs = Set(stores.keys).union(incomingStores.keys).union([Store.unknownID])
-        try backup.validateRecords(productIDs: Set(archiveStates.keys), storeIDs: storeIDs)
-        // 復元前に案内した日付を基準にし、期限外の記録は上書きや追加の対象にしない
-        let recordsToRestore = cutoff.map { cutoff in backup.records.filter { cutoff <= $0.day } } ?? backup.records
-
+        try backup.validateRecords(productIDs: productIDs, storeIDs: storeIDs)
         // 取り込み前の変更を確定し、復元に失敗した場合に復元分だけを取り消す
         if context.hasChanges { try context.save() }
         return try context.performCatalogMutation(.all, persist: persist) { mutation in
@@ -277,10 +350,10 @@ extension SokoneBackup {
                 item.apply(to: store)
             }
             var recordAdded = 0
-            for item in recordsToRestore {
+            for item in backup.records {
                 if let record = records[item.id] {
                     mutation.preserve(record)
-                    item.apply(to: record)
+                    item.apply(to: record, restoringPhoto: backup.includesPhotoReferences == true || !item.photos.isEmpty)
                 } else {
                     context.insert(item.makeRecord())
                     recordAdded += 1
@@ -289,7 +362,22 @@ extension SokoneBackup {
             // 復元では利用プランの上限を超える価格履歴も保持する
             return RestoreResult(productCount: backup.products.count,
                                  storeCount: backup.stores.lazy.filter { $0.id != Store.unknownID }.count,
-                                 recordAdded: recordAdded, recordUpdated: recordsToRestore.count - recordAdded)
+                                 recordAdded: recordAdded, recordUpdated: backup.records.count - recordAdded)
+        }
+    }
+
+    private static func validateCatalogLimit(_ kind: CatalogRegistrationKind, limit: Int,
+                                             existing: [UUID: Bool], incoming: [UUID: Bool]) throws {
+        // 上限を超えた既存データの更新は許可し、新規登録・解除で表示枠が増える場合だけ検証する
+        guard incoming.contains(where: { id, archived in
+            !archived && existing[id] != false && (kind != .store || id != Store.unknownID)
+        }) else { return }
+        let merged = existing.merging(incoming) { _, new in new }
+        let activeCount = merged.lazy.filter { id, archived in
+            !archived && (kind != .store || id != Store.unknownID)
+        }.count
+        if limit < activeCount {
+            throw CatalogRegistrationLimit(kind: kind, limit: limit, count: activeCount, isRestoring: true)
         }
     }
 
@@ -314,6 +402,10 @@ extension SokoneBackup {
                   record.calculationVersion <= PriceCalculator.currentVersion else {
                 throw RestoreError.invalidRecord
             }
+            let photos = record.photos
+            guard photos.count <= RecordPlan.plus.photoLimit,
+                  Set(photos.map(\.id)).count == photos.count,
+                  photos.allSatisfy({ !$0.id.isEmpty }) else { throw RestoreError.invalidRecord }
             // 初期版の計算結果を読めない場合は、現行の表示と同じく保存済みの整数金額を使う
             let result = try? decoder.decode(PriceResult.self, from: record.resultData)
             if let result {

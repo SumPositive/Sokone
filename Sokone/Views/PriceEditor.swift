@@ -57,6 +57,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var didSave = false
     @State private var wasPurchased: Bool
     @State private var memo: String
+    @State private var photos: [RecordPhotoReference]
+    @State private var isSavingPhoto = false
     @State private var calculationVersion: Int
     @State private var initialDraft: Draft
     @State private var checkedStoreLocation = false
@@ -94,6 +96,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         _date = State(initialValue: date)
         _wasPurchased = State(initialValue: wasPurchased)
         _memo = State(initialValue: record?.memo ?? "")
+        _photos = State(initialValue: record?.photoReferences ?? [])
         _calculationVersion = State(initialValue: version)
         var initial = PriceInput()
         if let template = priorStore?.pricing {
@@ -159,11 +162,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         return records.contains { $0.id == recordID }
     }
     // 店舗が分からない場合も「未選択」として保存できる
-    private var canSave: Bool { editedRecordExists && product != nil && (try? preview.get()) != nil }
+    private var canSave: Bool { !isSavingPhoto && editedRecordExists && product != nil && (try? preview.get()) != nil }
 
     private var hasChanges: Bool {
         // 画面を開いた時点の入力と比較し、変更を元に戻したら標準の戻る矢印に戻す
-        Draft(storeID: storeID, day: RecordDay.key(date), wasPurchased: wasPurchased,
+        photos != (record?.photoReferences ?? []) || Draft(storeID: storeID, day: RecordDay.key(date), wasPurchased: wasPurchased,
               memo: PriceRecord.normalizedMemo(memo), input: input, calculationVersion: calculationVersion) != initialDraft
     }
 
@@ -222,6 +225,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                             .listRowInsets(recordRowInsets)
                         memoField
                             .listRowInsets(recordRowInsets)
+                        photoField
+                            .listRowInsets(recordRowInsets)
                     }
                     if let comparison {
                         // 価格が入ったら、判定と購入状態、グラフの詳細を見出しなしの別パネルにまとめる
@@ -240,7 +245,11 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 ChartDayDetails(days: selectedChartDays, history: comparison.history, stores: stores,
                                                 comparison: comparison.draft,
                                                 comparisonStoreName: record.map { _ in store?.name ?? Store.unknownName },
-                                                comparisonMemo: record == nil ? nil : memo) { _, label in
+                                                comparisonMemo: record == nil ? nil : memo,
+                                                comparisonPhotos: photos, onRemoveComparisonPhoto: { reference in
+                                                    // 比較中の添付は、記録を保存するまで下書きだけを変更する
+                                                    photos.removeAll { $0.id == reference.id }
+                                                }) { _, label in
                                     label
                                 }
                                 .listRowInsets(recordRowInsets)
@@ -301,7 +310,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             }
         }
         .sensoryFeedback(.success, trigger: celebration)
-        .confirmationDialog("この価格記録を削除しますか？", isPresented: $confirmingRecordDeletion,
+        .confirmationDialog("この記録を削除しますか？", isPresented: $confirmingRecordDeletion,
                             titleVisibility: .visible) {
             Button("削除", role: .destructive, action: deleteRecord)
             Button("キャンセル", role: .cancel) {}
@@ -311,6 +320,11 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var memoField: some View {
         // 記録メモは入力した行数に合わせて広げる
         MemoField(text: $memo, limit: PriceRecord.memoLimit, expandsWithText: true)
+    }
+
+    private var photoField: some View {
+        // ファイルは保持せず、保存するのは写真ライブラリへの参照だけ
+        RecordPhotoRow(references: $photos, isSaving: $isSavingPhoto)
     }
 
     private var datePicker: some View {
@@ -398,9 +412,8 @@ struct PriceEditor<AdditionalContent: View>: View {
         let selected = store?.id ?? Store.unknownID
         return CatalogPicker(title: "店舗", choices: storeChoices, fixedChoice: Store.unknownChoice,
                              selected: selected, selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
-                             helpText: storeHelpText, onSelect: selectStore, onCreate: { name in
-            let item = Store(name: name)
-            return context.saveNew(item, changes: .stores) ? item.id : nil
+                             helpText: storeHelpText, onSelect: selectStore, checkAddition: {
+            try CatalogRegistrationKind.store.requireSlot(in: context, plan: recordPlans.plan)
         }) { request in
             StoreEditor(store: request.choice.flatMap { findStore($0.id) }, name: request.name) { request.onSave($0.id) }
         }
@@ -417,7 +430,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var storeHelpText: LocalizedStringKey {
         """
         **店舗を探す・追加する**
-        検索欄に店名を入力して候補から選びます。一致する店舗がなければ「＋」で追加できます。登録済みの店舗は「編集」から変更できます。
+        検索欄に店名を入力して候補から選びます。新しく登録するには「＋」をタップして店舗名を入力し、保存します。登録済みの店舗は「編集」から変更できます。
 
         **場所から店舗を選ぶ**
         位置情報を許可すると、新しい記録を開いたときに、近くの店舗が自動で選ばれます。許可はiOSの設定で変更できます。
@@ -550,7 +563,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                 }
                 if isEstimate {
                     if !preparingRecord && product != nil {
-                        Button("記録する", systemImage: "plus.circle") { preparingRecord = true }
+                        Button("記録する", systemImage: "plus.circle", action: beginEstimateRecord)
                     }
                     Button("仮入力を消去", action: clearEstimate)
                         .foregroundStyle(.secondary)
@@ -658,18 +671,22 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private func save() {
-        guard editedRecordExists, !isEstimate || preparingRecord else { return }
+        guard !isSavingPhoto, editedRecordExists, !isEstimate || preparingRecord else { return }
         guard let product else { return }
+        // 編集中にプランが変わった場合も、新しい添付で上限を超えない
+        if recordPlans.photoLimit < photos.count {
+            let savedIDs = Set(record?.photoReferences.map(\.id) ?? [])
+            guard photos.allSatisfy({ savedIDs.contains($0.id) }) else {
+                error = String(localized: "写真が現在のプランの上限を超えています。添付を減らしてから保存してください。")
+                return
+            }
+        }
         let store = store
         let selectedStoreID = store?.id ?? Store.unknownID
         do {
             let result = try preview.get()
             let day = RecordDay.key(date)
-            // 整理前の旧記録は元の日付で編集できるが、期間外の日付で新しく登録しない
-            if record?.day != day, day < RecordRetention.cutoff() {
-                error = "価格記録の保存期間は過去3年間です。日付を3年以内に変更してください。"
-                return
-            }
+            // 古い日付の記録も、その日付のまま保存する
             // メモだけの更新は、商品や店舗の件数・並び順に影響しない
             let affectsCatalog = record.map { current in
                 current.day != day || current.storeID != selectedStoreID
@@ -677,7 +694,6 @@ struct PriceEditor<AdditionalContent: View>: View {
                     || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
             } ?? true
             // 追加・間引き・店舗設定を一括で保存する
-            var reachedLimit: Int?
             let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { mutation -> PriceRecord in
                 let savedRecord: PriceRecord
                 if let record {
@@ -699,8 +715,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 } else {
                     savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                                   listPrice: product.listPrice, input: input, result: result)
-                    reachedLimit = try context.insertPriceRecord(savedRecord, plan: recordPlans.plan,
-                                                                 canReplaceOldest: recordPlans.canReplaceOldest)
+                    try context.insertPriceRecord(savedRecord, plan: recordPlans.plan,
+                                                  canReplaceOldest: recordPlans.canReplaceOldest)
                     mutation.preserve(product, \.lastSelectedStoreID)
                     product.lastSelectedStoreID = selectedStoreID
                 }
@@ -713,6 +729,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                 // 確認しただけの価格は購入回数に含めない
                 savedRecord.wasPurchased = wasPurchased
                 savedRecord.memo = PriceRecord.normalizedMemo(memo)
+                savedRecord.photoReferences = photos
                 return savedRecord
             }
             if record == nil {
@@ -733,19 +750,27 @@ struct PriceEditor<AdditionalContent: View>: View {
             } else {
                 dismiss()
             }
-            // 上限到達の案内は、DBの保存と記録画面の処理が完了してから表示する
-            if let reachedLimit { recordPlans.reachedLimit(count: reachedLimit) }
         } catch let capacity as RecordCapacityError {
             // 上限を超えた既存データや確認前の履歴は削除せず、入力を保持する
             switch capacity {
             case .needsChoice(let count), .alreadyOverLimit(let count):
-                recordPlans.needsChoice(count: count)
+                recordPlans.needsChoice(count: count, product: product)
             case .missingOldestRecord:
                 self.error = "入れ替える記録を確認できませんでした。もう一度保存してください。"
             }
         } catch {
             self.error = "価格を保存できませんでした。\(error.localizedDescription)"
         }
+    }
+
+    private func beginEstimateRecord() {
+        guard let product else { return }
+        // 仮入力から記録へ進む場合も、記録情報を開く前に上限を確認する
+        recordPlans.requestRecordStart(for: product, in: context, onReady: {
+            preparingRecord = true
+        }, onFailure: {
+            error = String(localized: "記録の件数を確認できませんでした")
+        })
     }
 
     private func deleteRecord() {
@@ -755,7 +780,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             try context.deletePriceRecord(record)
             dismiss()
         } catch {
-            self.error = "価格記録を削除できませんでした"
+            self.error = "記録を削除できませんでした"
         }
     }
 

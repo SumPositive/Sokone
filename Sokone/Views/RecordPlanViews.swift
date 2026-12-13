@@ -6,20 +6,48 @@ import SwiftUI
 
 // 上限の案内と設定で、記録の入れ替えを同じ文言で説明する
 private let rollingRecordExplanation: LocalizedStringKey =
-    "上限に達したあとも、件数を増やさずに使い続けられます。新しい記録を保存するたびに、全商品の中で記録日が最も古い1件を削除します。"
+    "上限に達した商品も、記録を入れ替えて使い続けられます。新しい記録を保存するたびに、その商品の最も古い1件を削除します。"
+
+// 購入前と利用中に同じ特典を表示し、写真の枚数はプランの上限に合わせる
+private let premiumBenefits: LocalizedStringKey =
+    """
+    広告なし
+    件数の制限なし（端末の容量まで）
+    写真は記録ごとに\(RecordPlan.plus.photoLimit)枚まで
+    iCloud Driveに日付付きバックアップを自動保存し、最新\(AutomaticBackup.generationCount)世代を残せます。
+    """
 
 extension RecordPlan {
     var title: LocalizedStringKey {
         switch self {
         case .free: "広告なし"
         case .advertising: "広告付き"
-        case .plus: "Plus"
+        case .plus: "プレミアム"
         }
     }
 
-    var recordAllowance: LocalizedStringKey {
-        if let limit { return "記録 \(limit)件" }
-        return "過去3年分・件数制限なし"
+    var planAllowance: LocalizedStringKey {
+        // プラン説明には、商品1件あたりの記録上限を使う
+        guard let limit = recordLimitPerProduct, let catalogLimit else { return "件数制限なし" }
+        // 登録上限と記録上限を別の行にし、最後に使い方を添える
+        let recommendation: LocalizedStringKey = self == .free
+            ? "嗜好品の価格チェックにちょうどいいプランです。"
+            : "リピート買いの価格チェックにちょうどいいプランです。"
+        return "商品・店舗は各\(catalogLimit)件まで\n記録は商品ごとに\(limit)件まで\n\(Text(recommendation))"
+    }
+}
+
+extension View {
+    // 同じ上限メッセージを、追加・編集の各画面で表示する
+    func catalogLimitAlert(_ title: LocalizedStringKey, limit: Binding<CatalogRegistrationLimit?>,
+                           forUnarchiving: Bool = false) -> some View {
+        alert(title, isPresented: Binding(get: { limit.wrappedValue != nil },
+                                          set: { if !$0 { limit.wrappedValue = nil } }),
+              presenting: limit.wrappedValue) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { limit in
+            Text(verbatim: limit.message(forUnarchiving: forUnarchiving))
+        }
     }
 }
 
@@ -28,62 +56,80 @@ struct RecordLimitSheet: View {
     @Environment(RecordPlanStore.self) private var plans
 
     var body: some View {
-        NavigationStack {
+        let limit = offer.plan.recordLimitPerProduct ?? offer.count
+        let overLimit = limit < offer.count
+        let required = offer.count - limit + 1
+        return NavigationStack {
             Form {
                 Section {
-                    if let limit = offer.plan.limit, limit < offer.count {
-                        Text("価格記録が\(offer.count)件あります。現在の上限は\(limit)件です。既存の履歴はそのまま閲覧・書き出しできます。記録を追加するには、上限内まで整理するか、上限の大きいプランを選んでください。")
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("価格記録が\(offer.count)件になりました。")
-                                .font(.headline)
-                            Text(rollingRecordExplanation)
-                        }
+                    VStack(alignment: .leading, spacing: 8) {
+                        // 商品・店舗の上限アラートと同じ順で、件数と追加方法を表示する
+                        Text("現在\(offer.count)件／上限\(limit)件")
+                            .font(.headline)
+                        Text("対象商品：\(offer.productName)")
+                        Text("この商品の記録を\(required)件削除すると、1件追加できます。")
+                        Text("設定の「利用プラン」で、上限の異なるプランを選べます。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if overLimit {
+                    Section {
+                        BackupExportRow(overLimit: offer)
                     }
                 }
                 Section {
                     Button {
-                        // 上限ちょうどの案内で続けると、以後は同じ案内を繰り返さない
-                        plans.choose(offer.plan, confirmsRolling: offer.count == offer.plan.limit)
-                        plans.offer = nil
+                        if overLimit {
+                            plans.cancelRecordOffer()
+                        } else {
+                            // 入れ替えに同意してから記録入力へ進む
+                            plans.choose(offer.plan, confirmsRolling: true)
+                            plans.offer = nil
+                        }
                     } label: {
-                        let overLimit = (offer.plan.limit ?? offer.count) < offer.count
-                        switch offer.plan {
-                        case .free:
-                            PlanOption(title: overLimit ? "広告なしで整理する" : "広告なしで続ける",
-                                       detail: offer.plan.recordAllowance, icon: "list.bullet")
-                        case .advertising:
-                            PlanOption(title: overLimit ? "広告付きで整理する" : "広告付きで続ける",
-                                       detail: offer.plan.recordAllowance, icon: "rectangle.inset.filled")
-                        case .plus:
-                            EmptyView()
+                        if overLimit {
+                            // 手動整理への操作にはプラン説明を表示しない
+                            PlanOption(title: "閉じて手動で整理する")
+                        } else {
+                            PlanOption(title: offer.plan == .free ? "広告なしで続ける" : "広告付きで続ける",
+                                       detail: offer.plan.planAllowance, detailColor: .primary)
                         }
                     }
                     .disabled(!plans.canConfirmFreePlan)
                     if offer.plan == .free {
                         Button {
-                            // バナーの読み込み結果にかかわらず、選択した時点で200件枠にする
+                            // バナーの読み込み結果にかかわらず、選択した時点で広告付きの上限を適用する
                             plans.choose(.advertising)
                             plans.offer = nil
                         } label: {
-                            PlanOption(title: "広告付きで続ける", detail: RecordPlan.advertising.recordAllowance,
-                                       icon: "rectangle.inset.filled")
+                            PlanOption(title: "プランを広告付きに変更する",
+                                       detail: RecordPlan.advertising.planAllowance, detailColor: .primary)
                         }
                         .disabled(!plans.canConfirmFreePlan)
                     }
-                    PlusPurchaseRow()
+                    PlusPurchaseRow(isPlanChange: true)
+                } footer: {
+                    if offer.count == limit {
+                        // 現在のプランで続ける前に、古い記録が入れ替わることを伝える
+                        Text(rollingRecordExplanation)
+                    }
                 }
                 if !plans.canConfirmFreePlan {
                     Section {
                         Button("購入状況を再確認") { Task { await plans.refreshEntitlement() } }
                             .disabled(plans.isCheckingPurchase)
-                        Button("閉じる") { plans.offer = nil }
                     }
                 }
             }
             .sokoneListBackground()
             .navigationTitle("記録の上限")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル", action: plans.cancelRecordOffer)
+                }
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationContentInteraction(.scrolls)
@@ -96,85 +142,210 @@ struct RecordLimitSheet: View {
 struct RecordPlanSettings: View {
     @Environment(RecordPlanStore.self) private var plans
     @Query private var records: [PriceRecord]
+    @Query(filter: #Predicate<Product> { !$0.archived }) private var activeProducts: [Product]
+    @Query(filter: #Predicate<Store> { !$0.archived }) private var activeStores: [Store]
     @State private var notice: String?
     @State private var downgradeChoice: RecordPlan?
+    @State private var help: Help?
 
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("現在のプラン") { Text(plans.plan.title) }
-                LabeledContent("価格記録") {
-                    if let limit = plans.plan.limit {
-                        Text("\(records.count) / \(limit)件")
-                    } else {
-                        Text("\(records.count)件（件数制限なし）")
-                    }
-                }
-            } footer: {
-                Text("件数は全商品の価格記録の合計です。保存期間は全プラン共通で、記録日から3年間です。")
+    private enum Anchor { case planOptions }
+
+    private enum Help: Identifiable {
+        case limits, restore
+        var id: Self { self }
+
+        var text: LocalizedStringKey {
+            switch self {
+            case .limits:
+                """
+                **商品数・店舗数・記録数**
+                商品数と店舗数にはアーカイブ済みを含みません。記録数は全商品の合計です。記録の上限は商品ごとに適用され、保存期間の制限はありません。
+
+                **記録が上限に達したとき**
+                \(Text(rollingRecordExplanation))
+
+                上限を超えてすでに保存されている記録は残ります。その商品に新しく記録を追加するには、記録を整理するか、上限の大きいプランを選んでください。
+                """
+            case .restore:
+                """
+                **購入を復元**
+                機種変更や再インストールのあと、購入時と同じApple Accountを使って「購入を復元」をタップすると、購入済みのプレミアムを再び使えます。
+
+                記録を移すには、設定の「バックアップを読み込む」を使ってください。
+                """
             }
-            if plans.plan != .plus {
-                Section {
-                    planButton(.free)
-                    planButton(.advertising)
-                    PlusPurchaseRow()
-                } footer: {
-                    if let limit = plans.plan.limit, limit < records.count {
-                        Text("上限を超えている履歴はそのまま残ります。新しく保存するには、件数を整理するか、上限の大きいプランを選んでください。")
-                    } else {
-                        Text(rollingRecordExplanation)
-                    }
-                }
-            }
-            Section {
-                Button("購入を復元") {
-                    Task { notice = await plans.restore() }
-                }
-                .disabled(plans.isBusy)
-            }
-        }
-        .sokoneListBackground()
-        .navigationTitle("記録プラン")
-        .navigationBarTitleDisplayMode(.inline)
-        .alert("記録プラン", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
-            Button("OK", role: .cancel) { notice = nil }
-        } message: { Text(notice ?? "") }
-        .confirmationDialog("記録の上限を下げますか？",
-                            isPresented: Binding(get: { downgradeChoice != nil }, set: { if !$0 { downgradeChoice = nil } }),
-                            titleVisibility: .visible, presenting: downgradeChoice) { choice in
-            Button("広告なしに変更") { plans.choose(choice) }
-        } message: { _ in
-            Text("既存の記録は保持します。新しい記録を保存するには、件数を整理するか、上限の大きいプランを選んでください。")
         }
     }
 
-    private func planButton(_ option: RecordPlan) -> some View {
-        Button {
-            // 上限を下げる場合は、記録を保持することと追加条件を確認する
-            if option == .free, let limit = option.limit, limit < records.count {
-                downgradeChoice = option
-            } else {
-                plans.choose(option)
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            Form {
+                Section {
+                    if plans.plan == .plus {
+                        currentPlanLabel
+                    } else {
+                        Button {
+                            // 現在のプランをタップすると、同じ画面内の選択欄へ移動する
+                            withAnimation { scroll.scrollTo(Anchor.planOptions, anchor: .top) }
+                        } label: {
+                            currentPlanLabel.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    LabeledContent {
+                        countLabel(activeProducts.count, limit: plans.plan.catalogLimit)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Text("商品数")
+                            panelHelpButton("件数と上限のヘルプ") { help = .limits }
+                        }
+                    }
+                    LabeledContent("店舗数") {
+                        countLabel(activeStoreCount, limit: plans.plan.catalogLimit)
+                    }
+                    LabeledContent("記録数") {
+                        if plans.plan.recordLimitPerProduct != nil {
+                            Text("\(records.count)件")
+                        } else {
+                            countLabel(records.count, limit: nil)
+                        }
+                    }
+                    if let limit = plans.plan.recordLimitPerProduct {
+                        LabeledContent("商品ごとの記録上限") { Text("\(limit)件") }
+                    }
+                } footer: {
+                    if plans.plan == .plus {
+                        Text(premiumBenefits)
+                    }
+                }
+                if plans.plan != .plus {
+                    planSelection
+                }
+                Section {
+                    HStack(spacing: 7) {
+                        // 復元とヘルプは別々に操作できるようにする
+                        Button("購入を復元") {
+                            Task { notice = await plans.restore() }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(plans.isBusy || plans.isUsingDebugPlan)
+                        panelHelpButton("購入の復元のヘルプ") { help = .restore }
+                    }
+                }
             }
-        } label: {
-            PlanOption(title: option.title, detail: option.recordAllowance,
-                       icon: option.showsAds ? "rectangle.inset.filled" : "list.bullet", selected: plans.plan == option)
         }
-        .disabled(plans.plan == option || !plans.canConfirmFreePlan)
+        .sokoneListBackground()
+        .navigationTitle("利用プラン")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $help) { topic in
+            HelpTextSheet(text: topic.text)
+        }
+        .alert("利用プラン", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK", role: .cancel) { notice = nil }
+        } message: { Text(notice ?? "") }
+        .confirmationDialog("件数の上限を下げますか？",
+                            isPresented: Binding(get: { downgradeChoice != nil }, set: { if !$0 { downgradeChoice = nil } }),
+                            titleVisibility: .visible, presenting: downgradeChoice) { choice in
+            Button("広告なしに変更") { plans.chooseInSettings(choice) }
+        } message: { _ in
+            Text("既存の商品・店舗・記録は残ります。商品や店舗を追加する枠がないときは、先に別の商品や店舗をアーカイブしてください。記録の上限を超えている商品に記録を追加するには、その商品の記録を整理してください。")
+        }
+    }
+
+    private var currentPlanLabel: some View {
+        LabeledContent("現在のプラン") { Text(plans.plan.title) }
+    }
+
+    private var activeStoreCount: Int {
+        // 店舗の固定候補は実際の登録件数から除く
+        activeStores.lazy.filter { $0.id != Store.unknownID }.count
+    }
+
+    @ViewBuilder
+    private func countLabel(_ count: Int, limit: Int?) -> some View {
+        // 無制限のときは読み上げにも件数の単位を付ける
+        if let limit {
+            Text("\(count) / \(limit)件")
+        } else {
+            Text("\(count) / 無制限")
+                .accessibilityLabel(Text("\(count)件（件数制限なし）"))
+        }
+    }
+
+    private var planSelection: some View {
+        Section {
+            planButton(.free)
+                .id(Anchor.planOptions)
+            planButton(.advertising)
+            PlusPurchaseRow()
+        } header: {
+            panelHeading("プランを変更")
+        }
+    }
+
+    @ViewBuilder
+    private func planButton(_ option: RecordPlan) -> some View {
+        if plans.plan == option {
+            PlanOption(title: option.title, detail: option.planAllowance, selected: true)
+        } else {
+            Button {
+                // プラン変更で既存件数が上限を超える場合は、追加条件を案内する
+                if option == .free, let recordLimit = option.recordLimitPerProduct, let catalogLimit = option.catalogLimit,
+                   catalogLimit < activeProducts.count || catalogLimit < activeStoreCount || hasProductOverRecordLimit(recordLimit) {
+                    downgradeChoice = option
+                } else {
+                    plans.chooseInSettings(option)
+                }
+            } label: {
+                PlanOption(title: option.title, detail: option.planAllowance)
+            }
+        }
+    }
+
+    private func hasProductOverRecordLimit(_ limit: Int) -> Bool {
+        // 合計件数ではなく、商品ごとの件数でプラン変更時の案内を判断する
+        var counts: [UUID: Int] = [:]
+        return records.contains { record in
+            counts[record.productID, default: 0] += 1
+            return limit < counts[record.productID, default: 0]
+        }
     }
 }
 
 private struct PlusPurchaseRow: View {
     @Environment(RecordPlanStore.self) private var plans
     @State private var notice: String?
+    let isPlanChange: Bool
+
+    init(isPlanChange: Bool = false) {
+        self.isPlanChange = isPlanChange
+    }
+
+    private var detailColor: Color { isPlanChange ? .primary : .secondary }
 
     var body: some View {
         Group {
-            if let product = plans.product {
+            if plans.isUsingDebugPlan {
+                Button {
+                    // デバッグ中は購入せずに、プレミアムの動作へ切り替える
+                    plans.chooseInSettings(.plus)
+                } label: {
+                    PlanOption(title: isPlanChange ? "プランをプレミアムに変更する" : RecordPlan.plus.title,
+                               detail: premiumBenefits, detailColor: detailColor)
+                }
+            } else if let product = plans.product {
                 Button {
                     Task { notice = await plans.purchase() }
                 } label: {
-                    PlanOption(title: "買い切りで利用する \(product.displayPrice)", detail: "広告なし・過去3年分の件数制限なし", icon: "star")
+                    if isPlanChange {
+                        // 上限の案内では操作名をそろえ、買い切り価格は説明の先頭に出す
+                        PlanOption(title: "プランをプレミアムに変更する",
+                                   detail: "\(product.displayPrice)（買い切り）\n\(Text(premiumBenefits))",
+                                   detailColor: detailColor)
+                    } else {
+                        PlanOption(title: "プレミアム \(product.displayPrice)（買い切り）", detail: premiumBenefits)
+                    }
                 }
             } else if plans.isBusy {
                 ProgressView("購入情報を確認中")
@@ -185,13 +356,14 @@ private struct PlusPurchaseRow: View {
                         if plans.product == nil { notice = String(localized: "購入情報を取得できませんでした") }
                     }
                 } label: {
-                    PlanOption(title: "買い切りの価格を確認", detail: "広告なし・過去3年分の件数制限なし", icon: "star")
+                    PlanOption(title: isPlanChange ? "プランをプレミアムに変更する" : "買い切りの価格を確認",
+                               detail: premiumBenefits, detailColor: detailColor)
                 }
             }
         }
-        .disabled(plans.isBusy)
-        .task { await plans.loadProduct() }
-        .alert("Plus", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .disabled(plans.isBusy && !plans.isUsingDebugPlan)
+        .task(id: plans.isUsingDebugPlan) { await plans.loadProduct() }
+        .alert("プレミアム", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }
     }
@@ -199,19 +371,29 @@ private struct PlusPurchaseRow: View {
 
 private struct PlanOption: View {
     let title: LocalizedStringKey
-    let detail: LocalizedStringKey
-    let icon: String
+    var detail: LocalizedStringKey?
+    var detailColor: Color = .secondary
     var selected = false
 
     var body: some View {
-        Label {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.body.weight(.semibold))
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                if let detail {
+                    Text(detail).font(.footnote).foregroundStyle(detailColor)
+                }
             }
-        } icon: {
-            Image(systemName: selected ? "checkmark.circle.fill" : icon)
+            Spacer(minLength: 0)
+            // 選択中のプランだけ、行の右端にチェックを表示する
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
         }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -51,6 +51,79 @@ enum ProductTagEdit {
     }
 }
 
+struct TagAdditionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
+    @State private var name: String
+    @State private var savedKeys: Set<String> = []
+    @State private var saveError: String?
+    @FocusState private var nameFocused: Bool
+    private let existingKeys: Set<String>
+    private let onSave: (String) -> Void
+
+    init(name: String, existingNames: [String], onSave: @escaping (String) -> Void) {
+        _name = State(initialValue: name)
+        existingKeys = Set(existingNames.map(searchKey))
+        self.onSave = onSave
+    }
+
+    private var knownKeys: Set<String> { existingKeys.union(savedKeys) }
+    private var hasDuplicateName: Bool { knownKeys.contains(searchKey(name)) }
+    private var atLimit: Bool { ProductTagLimit.maximum <= knownKeys.count }
+    private var canSave: Bool { isValidProductTagName(clean(name)) && !hasDuplicateName && !atLimit }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        OneLineNameField(title: "タグ名", text: $name)
+                            .focused($nameFocused)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.done)
+                            .onSubmit(save)
+                        if hasDuplicateName {
+                            Text("既に登録されています").font(.caption).foregroundStyle(.red)
+                        } else if 16 < clean(name).count {
+                            Text("16文字以内に短くしてください（\(clean(name).count)文字）")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                } footer: {
+                    if atLimit { Text(ProductTagLimit.message) }
+                }
+                if let saveError { Section { Text(saveError).foregroundStyle(.red) } }
+            }
+            .task {
+                // タグの追加シートが開いたら、名前欄ですぐに入力できるようにする
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                nameFocused = true
+            }
+            .sokoneListBackground()
+            .modifier(EditorNavigation(title: "タグを追加", hasChanges: false, showsCloseButton: true,
+                                       canSave: canSave, onCancel: { dismiss() }, onSave: save))
+        }
+        .opaqueSheetBackground()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func save() {
+        guard canSave else { return }
+        do {
+            // 追加画面を開いた後に登録されたタグも、確定前に照合する
+            savedKeys = try ProductTagLimit.savedKeys(in: context)
+            guard canSave else { return }
+            onSave(clean(name))
+            dismiss()
+        } catch {
+            saveError = String(localized: "タグの変更を保存できませんでした")
+        }
+    }
+}
+
 struct TagEditButton: View {
     let action: () -> Void
 
@@ -208,7 +281,7 @@ struct TagManagementSheet: View {
                 一覧でタグをタップすると名前の変更や削除ができます。削除すると、商品からもそのタグが外れます。
 
                 **タグを追加する**
-                商品編集のタグ欄で名前を入力し、検索欄の右にある「＋」をタップして保存します。
+                商品編集のタグ欄で「＋」をタップし、タグ名を入力して保存します。商品編集画面でも「保存」をタップすると登録されます。
                 """)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

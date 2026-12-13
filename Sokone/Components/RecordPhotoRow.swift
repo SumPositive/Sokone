@@ -1,0 +1,615 @@
+// 記録の写真を選択・撮影し、iOSの写真ライブラリから表示する
+
+import AVFoundation
+import os
+import Photos
+import PhotosUI
+import SwiftUI
+import UIKit
+
+enum RecordPhotoLibrary {
+    static var hasReadAccess: Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return status == .authorized || status == .limited
+    }
+
+    static func saveCapture(_ image: UIImage) async throws -> RecordPhotoReference {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { throw CaptureError.noAccess }
+
+        // 写真ライブラリへの書き込みが完了してから、参照を記録に渡す
+        let identifier = OSAllocatedUnfairLock(initialState: String?.none)
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetChangeRequest.creationRequestForAsset(from: image)
+            identifier.withLock { $0 = request.placeholderForCreatedAsset?.localIdentifier }
+        }
+        guard let id = identifier.withLock({ $0 }) else { throw CaptureError.missingReference }
+        return RecordPhotoReference(localIdentifier: id)
+    }
+
+    static func cloudIdentifiers(for localIDs: [String]) -> [String: Data] {
+        // 許可済みの写真だけ、バックアップの書き出し時にまとめて識別子を取得する
+        guard hasReadAccess, !localIDs.isEmpty else { return [:] }
+        return PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: localIDs)
+            .compactMapValues { result in
+                guard let identifier = try? result.get() else { return nil }
+                return try? NSKeyedArchiver.archivedData(withRootObject: identifier, requiringSecureCoding: true)
+            }
+    }
+
+    static func image(for reference: RecordPhotoReference, canLoadFromCloud: Bool, pixelSize: CGFloat = 1600) async -> UIImage? {
+        guard hasReadAccess else { return nil }
+        let asset = await Task.detached {
+            findAsset(for: reference, canLoadFromCloud: canLoadFromCloud)
+        }.value
+        guard let asset, !Task.isCancelled else { return nil }
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = canLoadFromCloud
+        return await withCheckedContinuation { continuation in
+            // 中間画像を除き、完了・エラー・キャンセルのいずれかで一度だけ再開する
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: pixelSize, height: pixelSize), contentMode: .aspectFit, options: options
+            ) { image, info in
+                let failed = info?[PHImageErrorKey] != nil || info?[PHImageCancelledKey] as? Bool == true
+                guard failed || info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
+                let alreadyFinished = finished.withLock { value in
+                    let previous = value
+                    value = true
+                    return previous
+                }
+                if !alreadyFinished { continuation.resume(returning: failed ? nil : image) }
+            }
+        }
+    }
+
+    private static func findAsset(for reference: RecordPhotoReference, canLoadFromCloud: Bool) -> PHAsset? {
+        if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [reference.localIdentifier], options: nil).firstObject {
+            return asset.mediaType == .image ? asset : nil
+        }
+        // 機種変更時は、プレミアムでクラウドの識別子から端末内の写真を引き直す
+        guard canLoadFromCloud, let data = reference.cloudIdentifier,
+              let identifier = try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHCloudIdentifier.self, from: data)
+        else { return nil }
+        let library = PHPhotoLibrary.shared()
+        let matches: [PHCloudIdentifier: Result<String, Error>]
+        if #available(iOS 27, *) {
+            matches = library.localIdentifierMappings(forSynced: [identifier])
+        } else {
+            matches = library.localIdentifierMappings(for: [identifier])
+        }
+        guard let result = matches[identifier], let localID = try? result.get(),
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject,
+              asset.mediaType == .image else { return nil }
+        return asset
+    }
+
+    enum CaptureError: LocalizedError {
+        case noAccess, missingReference
+
+        var errorDescription: String? {
+            switch self {
+            case .noAccess:
+                String(localized: "iOSの設定で、底値メモの写真への追加を許可してください。")
+            case .missingReference:
+                String(localized: "撮影した写真の参照を取得できませんでした。")
+            }
+        }
+    }
+}
+
+struct RecordPhotoRow: View {
+    @Binding var references: [RecordPhotoReference]
+    @Binding var isSaving: Bool
+    @Environment(RecordPlanStore.self) private var plans
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showingHelp = false
+    @State private var previewStart: RecordPhotoReference?
+    @State private var showingPicker = false
+    @State private var showingCamera = false
+    @State private var selection: [PhotosPickerItem] = []
+    @State private var recentCaptures: [String: UIImage] = [:]
+    @State private var refreshCount = 0
+    @State private var error: String?
+    @State private var needsSettings = false
+
+    private var availableSlots: Int { max(0, plans.photoLimit - references.count) }
+    private var canLoadFromCloud: Bool { plans.plan == .plus }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("写真")
+                Button { showingHelp = true } label: {
+                    Image(systemName: "questionmark.circle")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("写真のヘルプ")
+                Spacer(minLength: 4)
+                if isSaving {
+                    ProgressView().accessibilityLabel("写真を保存中")
+                } else if !references.isEmpty {
+                    Text("\(references.count) / \(plans.photoLimit)枚")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                photoMenu
+            }
+            if !references.isEmpty {
+                // 枠に収まらないサムネイルも横にスクロールして確認できる
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(references) { reference in
+                            RecordPhotoThumbnail(reference: reference, capturedImage: recentCaptures[reference.id],
+                                                 canLoadFromCloud: canLoadFromCloud, refreshCount: refreshCount,
+                                                 open: { previewStart = reference })
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .padding(.bottom, 6)
+            }
+        }
+        .photosPicker(isPresented: $showingPicker, selection: $selection, maxSelectionCount: max(1, availableSlots),
+                      selectionBehavior: .ordered, matching: .images, photoLibrary: .shared())
+        .onChange(of: selection) { _, items in
+            if !items.isEmpty { attachSelection(items) }
+        }
+        .sheet(isPresented: $showingHelp) {
+            HelpTextSheet(text: """
+                **写真を添付する**
+                撮影した写真はiOSの「写真」アプリに保存されます。「写真から選ぶ」では、保存済みの写真を選べます。1件の記録に通常は1枚、プレミアムでは最大5枚添付できます。
+
+                **写真を表示・取り外す**
+                サムネイルをタップすると写真を表示します。記録の編集中は、写真シート右上の「解除」で、表示中の写真の添付を外せます。「写真」アプリから元の写真を削除すると、記録から表示できなくなります。表示には対象の写真へのアクセス許可が必要です。
+
+                **iCloud写真とバックアップ**
+                プレミアムでは、同じiCloudアカウントの「iCloud写真」に元の写真があれば表示できます。底値メモとバックアップには参照だけを保存します。
+                """)
+        }
+        .sheet(item: $previewStart) { start in
+            RecordPhotoGallery(references: references, firstID: start.id, recentCaptures: recentCaptures, onRemove: remove)
+                .opaqueSheetBackground()
+        }
+        .fullScreenCover(isPresented: $showingCamera) {
+            RecordPhotoCamera { image in
+                showingCamera = false
+                if let image { saveCapture(image) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("写真を追加できませんでした", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) {
+            if needsSettings { Button("設定を開く", action: openSettings) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: error ?? "")
+        }
+        .onChange(of: references.map(\.id)) { _, ids in
+            // グラフの詳細から添付を外した場合も、メモリ上の撮影画像を手放す
+            let retained = Set(ids)
+            recentCaptures = recentCaptures.filter { retained.contains($0.key) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !references.isEmpty { refreshCount += 1 }
+        }
+    }
+
+    private var photoMenu: some View {
+        Menu {
+            Button("撮影", systemImage: "camera", action: openCamera)
+            Button("写真から選ぶ", systemImage: "photo.on.rectangle") { showingPicker = true }
+        } label: {
+            Label("写真を追加", systemImage: "plus.circle")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(isSaving || availableSlots == 0)
+    }
+
+    private func attachSelection(_ items: [PhotosPickerItem]) {
+        selection = []
+        needsSettings = false
+        guard 0 < availableSlots else { return }
+        var attached = Set(references.map(\.id))
+        // 同じ写真は重複させず、空き枠まで選択順に追加する
+        let newPhotos = items.compactMap { item -> RecordPhotoReference? in
+            guard let id = item.itemIdentifier, attached.insert(id).inserted else { return nil }
+            return RecordPhotoReference(localIdentifier: id)
+        }
+        references.append(contentsOf: newPhotos.prefix(availableSlots))
+        if items.contains(where: { $0.itemIdentifier == nil }) {
+            error = String(localized: "選んだ写真の一部を添付できませんでした。")
+        }
+        if !newPhotos.isEmpty, PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+            Task {
+                _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                refreshCount += 1
+            }
+        }
+    }
+
+    private func remove(_ reference: RecordPhotoReference) {
+        // 写真ライブラリからは消さず、記録との紐づけだけを外す
+        references.removeAll { $0.id == reference.id }
+    }
+
+    private func openSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    }
+
+    private func openCamera() {
+        needsSettings = false
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            error = String(localized: "この端末では撮影できません。「写真から選ぶ」をお使いください。")
+            return
+        }
+        Task {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                needsSettings = true
+                error = String(localized: "iOSの設定で、底値メモのカメラへのアクセスを許可してください。")
+                return
+            }
+            if 0 < availableSlots { showingCamera = true }
+        }
+    }
+
+    private func saveCapture(_ image: UIImage) {
+        guard 0 < availableSlots else { return }
+        isSaving = true
+        needsSettings = false
+        Task {
+            defer { isSaving = false }
+            do {
+                let saved = try await RecordPhotoLibrary.saveCapture(image)
+                // 読み取り権限がなくても撮影直後はメモリ上の画像で確認できる
+                if 0 < availableSlots {
+                    recentCaptures[saved.id] = image.preparingThumbnail(of: CGSize(width: 1600, height: 1600)) ?? image
+                    references.append(saved)
+                }
+            } catch {
+                needsSettings = error as? RecordPhotoLibrary.CaptureError == .noAccess
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct RecordPhotoThumbnail: View {
+    let reference: RecordPhotoReference
+    let capturedImage: UIImage?
+    let canLoadFromCloud: Bool
+    let refreshCount: Int
+    let open: () -> Void
+    @State private var image: UIImage?
+
+    private struct Request: Equatable {
+        let reference: RecordPhotoReference
+        let canLoadFromCloud: Bool
+        let refreshCount: Int
+    }
+
+    var body: some View {
+        Button(action: open) {
+            Group {
+                if let displayed = image ?? capturedImage {
+                    Image(uiImage: displayed).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(uiColor: .tertiarySystemFill))
+                }
+            }
+            .frame(width: 78, height: 78)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("添付した写真を表示")
+        .task(id: Request(reference: reference, canLoadFromCloud: canLoadFromCloud, refreshCount: refreshCount)) {
+            let result = await RecordPhotoLibrary.image(for: reference, canLoadFromCloud: canLoadFromCloud, pixelSize: 240)
+            if !Task.isCancelled { image = result }
+        }
+    }
+}
+
+// 編集操作と独立したボタンを、添付のある記録だけに置く
+struct RecordPhotoAccessoryRow<Content: View>: View {
+    let references: [RecordPhotoReference]
+    let onRemove: ((RecordPhotoReference) -> Void)?
+    @ViewBuilder let content: () -> Content
+
+    init(record: PriceRecord, @ViewBuilder content: @escaping () -> Content) {
+        // 保存済みの記録から開く写真は閲覧専用にする
+        self.init(references: record.photoReferences, content: content)
+    }
+
+    init(references: [RecordPhotoReference], onRemove: ((RecordPhotoReference) -> Void)? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.references = references
+        self.onRemove = onRemove
+        self.content = content
+    }
+
+    var body: some View {
+        if !references.isEmpty {
+            HStack(spacing: 4) {
+                content().frame(maxWidth: .infinity, alignment: .leading)
+                RecordPhotoButton(references: references, onRemove: onRemove)
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+struct RecordPhotoButton: View {
+    let references: [RecordPhotoReference]
+    let onRemove: ((RecordPhotoReference) -> Void)?
+    let height: CGFloat
+    let alignment: Alignment
+    @State private var showingPhoto = false
+
+    init(record: PriceRecord, height: CGFloat = 44) {
+        self.init(references: record.photoReferences, onRemove: nil, height: height, alignment: .trailing)
+    }
+
+    fileprivate init(references: [RecordPhotoReference], onRemove: ((RecordPhotoReference) -> Void)?,
+                     height: CGFloat = 44, alignment: Alignment = .center) {
+        self.references = references
+        self.onRemove = onRemove
+        self.height = height
+        self.alignment = alignment
+    }
+
+    var body: some View {
+        Button { showingPhoto = true } label: {
+            Label("添付した写真を表示", systemImage: "photo")
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: height, alignment: alignment)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .sheet(isPresented: $showingPhoto) {
+            // 一覧の描画時には読み込まず、シートで選んだ写真を表示する
+            RecordPhotoGallery(references: references, onRemove: onRemove).opaqueSheetBackground()
+        }
+    }
+}
+
+private struct RecordPhotoGallery: View {
+    let recentCaptures: [String: UIImage]
+    let onRemove: ((RecordPhotoReference) -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(RecordPlanStore.self) private var plans
+    @State private var references: [RecordPhotoReference]
+    @State private var selectedID: String?
+    @State private var confirmingRemoval = false
+    @State private var selectedDetent: PresentationDetent = .medium
+
+    init(references: [RecordPhotoReference], firstID: String? = nil, recentCaptures: [String: UIImage] = [:],
+         onRemove: ((RecordPhotoReference) -> Void)?) {
+        _references = State(initialValue: references)
+        self.recentCaptures = recentCaptures
+        self.onRemove = onRemove
+        _selectedID = State(initialValue: firstID ?? references.first?.id)
+    }
+
+    private var selectedIndex: Int? {
+        references.firstIndex { $0.id == selectedID }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(references) { reference in
+                            RecordPhotoPreview(reference: reference, capturedImage: recentCaptures[reference.id],
+                                               canLoadFromCloud: plans.plan == .plus, isSelected: selectedID == reference.id)
+                                .containerRelativeFrame([.horizontal, .vertical])
+                                .id(reference.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                // スワイプと矢印で同じ写真IDを使い、ページの切り替えを一か所で管理する
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $selectedID)
+                if 1 < references.count, let selectedIndex {
+                    pageControls(index: selectedIndex)
+                }
+            }
+            .background(Color(uiColor: .systemBackground))
+            .navigationTitle("写真")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if onRemove != nil {
+                        Button("解除") { confirmingRemoval = true }
+                            .tint(.red)
+                            .accessibilityLabel("表示中の写真の添付を外す")
+                    }
+                }
+            }
+            .alert("写真の添付を解除しますか？", isPresented: $confirmingRemoval) {
+                Button("解除", role: .destructive, action: detachSelectedPhoto)
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("この記録から写真の添付を外します。iOSの「写真」にある元の写真は削除されません。")
+            }
+        }
+        // 写真の比率で高さを変えず、ハンドルで最大まで広げられるようにする
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
+        .presentationDragIndicator(.visible)
+    }
+
+    private func pageControls(index: Int) -> some View {
+        HStack(spacing: 4) {
+            Button { selectPhoto(at: index - 1) } label: {
+                Label("前の写真", systemImage: "chevron.backward")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(index == 0)
+
+            // 写真の下のドットで現在位置を示し、読み上げでも何枚目か分かるようにする
+            HStack(spacing: 7) {
+                ForEach(references.indices, id: \.self) { position in
+                    Circle()
+                        .fill(position == index ? Color.accentColor : Color.secondary.opacity(0.35))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("写真の位置")
+            .accessibilityValue("\(references.count)枚中\(index + 1)枚目")
+
+            Button { selectPhoto(at: index + 1) } label: {
+                Label("次の写真", systemImage: "chevron.forward")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(index == references.count - 1)
+        }
+        .buttonStyle(.borderless)
+        .font(.footnote.weight(.semibold))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func selectPhoto(at index: Int) {
+        guard references.indices.contains(index) else { return }
+        // 矢印1回につき、隣の写真IDを一度だけ指定する
+        selectedID = references[index].id
+    }
+
+    private func detachSelectedPhoto() {
+        guard let onRemove, let index = selectedIndex else { return }
+        // 解除を許可した編集画面の下書きだけを更新する
+        onRemove(references[index])
+        references.remove(at: index)
+        if references.isEmpty {
+            dismiss()
+        } else {
+            selectedID = references[min(index, references.count - 1)].id
+        }
+    }
+}
+
+private struct RecordPhotoPreview: View {
+    let reference: RecordPhotoReference
+    let capturedImage: UIImage?
+    let canLoadFromCloud: Bool
+    let isSelected: Bool
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var loadedImage: UIImage?
+    @State private var isLoading = true
+    @State private var reloadCount = 0
+
+    private struct Request: Equatable {
+        let isSelected: Bool
+        let canLoadFromCloud: Bool
+        let reloadCount: Int
+    }
+
+    var body: some View {
+        Group {
+            if let photo = loadedImage ?? capturedImage {
+                GeometryReader { size in
+                    Image(uiImage: photo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: size.size.width, height: size.size.height)
+                        .accessibilityLabel("記録に添付した写真")
+                }
+            } else if isLoading {
+                ProgressView("写真を読み込み中")
+            } else {
+                ContentUnavailableView {
+                    Label("添付した写真を表示できません", systemImage: "photo")
+                } actions: {
+                    accessAction
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: Request(isSelected: isSelected, canLoadFromCloud: canLoadFromCloud, reloadCount: reloadCount)) {
+            guard isSelected else { return }
+            isLoading = true
+            let result = await RecordPhotoLibrary.image(for: reference, canLoadFromCloud: canLoadFromCloud)
+            guard !Task.isCancelled else { return }
+            loadedImage = result
+            isLoading = false
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { reloadCount += 1 }
+        }
+    }
+
+    @ViewBuilder
+    private var accessAction: some View {
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .notDetermined:
+            Button("写真へのアクセスを許可") {
+                Task {
+                    _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    reloadCount += 1
+                }
+            }
+        case .denied, .limited:
+            Button("写真へのアクセス設定") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+        default:
+            Button("再読み込み") { reloadCount += 1 }
+        }
+    }
+}
+
+private struct RecordPhotoCamera: UIViewControllerRepresentable {
+    let onFinish: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onFinish: (UIImage?) -> Void
+
+        init(onFinish: @escaping (UIImage?) -> Void) { self.onFinish = onFinish }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            onFinish(info[.originalImage] as? UIImage)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { onFinish(nil) }
+    }
+}

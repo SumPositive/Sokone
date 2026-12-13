@@ -7,6 +7,7 @@ struct SokoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("lastPriceRecordCleanup") private var lastLocationCleanup = 0.0
     @State private var recordPlans = RecordPlanStore(usesStoreKit: !SokoneApp.isTakingScreenshots)
+    @State private var automaticBackup = AutomaticBackup()
     private let logger = Logger(subsystem: "com.azukid.sokone", category: "PriceRecords")
     private let cleanupInterval: TimeInterval = 7 * 24 * 60 * 60
     // 撮影時だけサンプルデータを使い、OSの許可ダイアログを出さない
@@ -48,6 +49,7 @@ struct SokoneApp: App {
                 CatalogHome()
                     .modelContainer(container)
                     .environment(recordPlans)
+                    .environment(automaticBackup)
                     .environment(\.locale, Locale(identifier: "ja_JP"))
                     .environment(\.calendar, RecordDay.calendar)
                     .task { await recordPlans.observePurchases() }
@@ -57,11 +59,23 @@ struct SokoneApp: App {
                     .task(id: scenePhase) {
                         if scenePhase == .active { await removeExpiredLocationsIfDue(in: container) }
                     }
+                    .task(id: automaticBackupDestination) {
+                        // プレミアムで保存先が設定済みの間だけ、アプリの使用中に実行する
+                        if automaticBackupDestination != nil {
+                            await automaticBackup.runWhileActive(in: container.mainContext, plans: recordPlans)
+                        }
+                    }
             case .failure:
                 ContentUnavailableView("記録を開けません", systemImage: "externaldrive.badge.exclamationmark",
                                        description: Text("アプリを開き直してください"))
             }
         }
+    }
+
+    private var automaticBackupDestination: UUID? {
+        guard scenePhase == .active, recordPlans.plan == .plus,
+              automaticBackup.bookmark != nil, !Self.isTakingScreenshots else { return nil }
+        return automaticBackup.destinationVersion
     }
 
     @MainActor
