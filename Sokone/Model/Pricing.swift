@@ -424,8 +424,8 @@ enum PriceCalculator {
         }
         guard redeemed <= total else { throw PriceError.message("ポイント払いは税込支払額以下にしてください") }
         return PriceResult(quantity: quantity, total: total,
-                           redeemed: NSDecimalNumber(decimal: redeemed).intValue,
-                           earned: NSDecimalNumber(decimal: earned).intValue, lines: lines, taxAmount: taxAmount)
+                           redeemed: wholeYen(redeemed),
+                           earned: wholeYen(earned), lines: lines, taxAmount: taxAmount)
     }
 
     private static func optionalYen(_ text: String, title: String) throws -> Int {

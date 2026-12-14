@@ -1108,7 +1108,9 @@ struct ProductEditor: View {
     private func deleteProduct() {
         guard let product, product.archived, archived else { return }
         do {
+            let productID = product.id
             try context.deleteProduct(product)
+            recordPlans.forgetProduct(productID)
             if let onDelete { onDelete() } else { dismiss() }
         } catch {
             self.error = "商品を削除できませんでした"

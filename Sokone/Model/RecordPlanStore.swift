@@ -132,6 +132,19 @@ final class RecordPlanStore {
         defaults.set(Array(acknowledgedProductIDs), forKey: Self.acknowledgementKey)
     }
 
+    // 削除した商品への入れ替えの同意は、使われないまま残さない
+    func forgetProduct(_ productID: UUID) {
+        let id = productID.uuidString
+        if acknowledgedProductIDs.remove(id) != nil {
+            defaults.set(Array(acknowledgedProductIDs), forKey: Self.acknowledgementKey)
+        }
+        #if DEBUG
+        if debugAcknowledgedProductIDs.remove(id) != nil {
+            defaults.set(Array(debugAcknowledgedProductIDs), forKey: Self.debugAcknowledgementKey)
+        }
+        #endif
+    }
+
     private func saveFreePlan(_ choice: RecordPlan) {
         // 同じプランを選び直した場合は、確認済みの商品を保持する
         if freePlan != choice {

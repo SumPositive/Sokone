@@ -8,6 +8,8 @@ import SwiftData
 import SwiftUI
 
 struct ProductDetail: View {
+    // 日付が変わったら画面を開いたままでも更新される「今日」
+    @Environment(\.recordToday) private var recordToday
     private enum Page: Hashable {
         case editRecord(UUID)
         case overview
@@ -103,7 +105,7 @@ struct ProductDetail: View {
 
     private func storePrices() -> [(latest: PriceRecord, price: Decimal, bottom: Decimal?)] {
         // しばらく記録していない店舗も見られるよう、全期間の記録から店舗を拾う
-        let today = RecordDay.key(.now)
+        let today = recordToday
         let comparable = visibleRecords.filter { $0.comparablePrice != nil }
         let byStore = Dictionary(grouping: comparable, by: \.storeID)
         // visibleRecords は新しい順なので、各店舗の先頭が直近の記録
@@ -175,7 +177,7 @@ struct ProductDetail: View {
     private var overview: some View {
         let records = visibleRecords
         let history = overviewHistory.snapshot(for: records)
-        let stats = overviewHistory.stats(for: history, endingOn: RecordDay.key(.now), includingDay: true)
+        let stats = overviewHistory.stats(for: history, endingOn: recordToday, includingDay: true)
         return Form {
             Section {
                 PriceHistoryChart(history: history, stores: stores, onBubble: { chartBubble = $0 })
@@ -500,6 +502,8 @@ struct ChartDayDetailRow: View {
 
 // 商品一覧の金額から開く、最近の価格グラフと全期間の記録
 struct PurchasePriceHistory: View {
+    // 日付が変わったら画面を開いたままでも更新される「今日」
+    @Environment(\.recordToday) private var recordToday
     private enum SortOption: CaseIterable {
         case date, price
 
@@ -560,7 +564,7 @@ struct PurchasePriceHistory: View {
     var body: some View {
         // 商品1点分の税込価格で、描画幅に応じた件数の推移を表示する
         let history = historyCache.snapshot(for: records)
-        let reference = historyCache.reference(for: history, through: RecordDay.key(.now))
+        let reference = historyCache.reference(for: history, through: recordToday)
         // 買い値は全履歴から購入済みの最新記録を選ぶ
         let latestPurchase = history.records.first(where: \.hasComparablePurchase).flatMap { history.prices[$0.id] }
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
@@ -1011,6 +1015,8 @@ private struct SpeechBubble: Shape {
 }
 
 struct PriceHistoryChart: View {
+    // 日付が変わったら画面を開いたままでも更新される「今日」
+    @Environment(\.recordToday) private var recordToday
     struct Comparison: Equatable {
         let day: Int
         let price: Decimal
@@ -1151,7 +1157,7 @@ struct PriceHistoryChart: View {
 
     var body: some View {
         let capacity = max(minimumSlotCount, Int(chartWidths.plot / minimumTapWidth))
-        let plot = plotData(today: RecordDay.key(.now), capacity: capacity)
+        let plot = plotData(today: recordToday, capacity: capacity)
         let points = plot.points
         let position: (Int) -> Double = { day in
             plot.slots[day] ?? RecordDay.date(day).timeIntervalSinceReferenceDate
@@ -1441,14 +1447,14 @@ struct PriceHistoryChart: View {
 
     /// 日数で表示するグラフでは、最も古い記録から今日までを使う
     private func xDomain(_ points: [DayPrice]) -> ClosedRange<Int> {
-        let today = RecordDay.key(.now)
+        let today = recordToday
         let upper = max(today, points.last?.id ?? today)
         return min(points.first?.id ?? today, RecordDay.offset(upper, by: -1))...upper
     }
 
     /// 今日を0として、きりのよい日数おきに最大5本程度の目盛を置く
     private func dayTicks(from lower: Int, to upper: Int) -> [Int] {
-        let today = RecordDay.key(.now)
+        let today = recordToday
         let span = max(1, daysAgo(RecordDay.date(lower)))
         let step = [1, 2, 7, 14, 30, 60, 90, 180, 365].first { span / $0 <= 4 } ?? 730
         return stride(from: 0, through: span, by: step)
@@ -1457,7 +1463,7 @@ struct PriceHistoryChart: View {
     }
 
     private func daysAgo(_ date: Date) -> Int {
-        let today = RecordDay.date(RecordDay.key(.now))
+        let today = RecordDay.date(recordToday)
         return RecordDay.calendar.dateComponents([.day], from: date, to: today).day ?? 0
     }
 

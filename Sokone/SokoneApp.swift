@@ -1,3 +1,4 @@
+import Combine
 import OSLog
 import SwiftData
 import SwiftUI
@@ -8,6 +9,8 @@ struct SokoneApp: App {
     @AppStorage("lastPriceRecordCleanup") private var lastLocationCleanup = 0.0
     @State private var recordPlans = RecordPlanStore(usesStoreKit: !SokoneApp.isTakingScreenshots)
     @State private var automaticBackup = AutomaticBackup()
+    // 画面を開いたまま日付や時差が変わっても、比較の基準日を今日に保つ
+    @State private var today = RecordDay.key(.now)
     private let logger = Logger(subsystem: "com.azukid.sokone", category: "PriceRecords")
     private let cleanupInterval: TimeInterval = 7 * 24 * 60 * 60
     // 撮影時だけサンプルデータを使い、OSの許可ダイアログを出さない
@@ -63,6 +66,14 @@ struct SokoneApp: App {
                     .environment(automaticBackup)
                     .environment(\.locale, Locale(identifier: "ja_JP"))
                     .environment(\.calendar, RecordDay.calendar)
+                    .environment(\.recordToday, today)
+                    .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+                        refreshToday()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
+                        refreshToday()
+                    }
+                    .onChange(of: scenePhase) { if scenePhase == .active { refreshToday() } }
                     .task { await recordPlans.observePurchases() }
                     .task(id: scenePhase) {
                         if scenePhase == .active { await recordPlans.refreshEntitlement() }
@@ -81,6 +92,11 @@ struct SokoneApp: App {
                                        description: Text("アプリを開き直してください"))
             }
         }
+    }
+
+    private func refreshToday() {
+        let current = RecordDay.key(.now)
+        if today != current { today = current }
     }
 
     private var automaticBackupDestination: UUID? {
@@ -107,6 +123,11 @@ struct SokoneApp: App {
             }
         }
     }
+}
+
+extension EnvironmentValues {
+    // 端末の暦日で表した今日。日付の変更や時差の変更で更新される
+    @Entry var recordToday: Int = RecordDay.key(.now)
 }
 
 #if DEBUG

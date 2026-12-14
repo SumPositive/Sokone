@@ -504,7 +504,12 @@ extension ModelContext {
 
 // 日付を暦日の整数として保存し、端末のタイムゾーン変更で記録日がずれないようにする
 struct RecordDay {
-    static let calendar = Calendar(identifier: .gregorian)
+    // 旅行先などで端末の時差が変わっても、再起動を待たずに現在地の暦日で記録する
+    static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        return calendar
+    }()
 
     // 表示言語と地域を保ち、ロケールの暦も西暦にそろえる
     static func gregorianLocale(_ locale: Locale) -> Locale {

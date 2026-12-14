@@ -28,6 +28,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     @Environment(RecordPlanStore.self) private var recordPlans
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.recordToday) private var recordToday
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     // 対象の商品だけを読み、ほかの商品の変更で画面を作り直さない
@@ -135,8 +136,9 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private func comparison() -> PriceStats {
-        let comparisonDate = isEstimate && !preparingRecord ? Date.now : date
-        return historyCache.stats(for: productHistory, endingOn: RecordDay.key(comparisonDate), includingDay: record == nil)
+        // 仮入力は、画面を開いたまま日付が変わっても今日と比べる
+        let comparisonDay = isEstimate && !preparingRecord ? recordToday : RecordDay.key(date)
+        return historyCache.stats(for: productHistory, endingOn: comparisonDay, includingDay: record == nil)
     }
     private var isEstimate: Bool { record == nil && !recordsPurchase }
 
@@ -299,6 +301,16 @@ struct PriceEditor<AdditionalContent: View>: View {
                 }
             }
             .onChange(of: hasPrice) { if hasPrice { didSave = false } }
+            .onChange(of: recordToday) { previousDay, _ in
+                // 新しい記録で日付を変えていなければ、日付が変わったら今日に合わせる
+                guard record == nil, RecordDay.key(date) == previousDay else { return }
+                date = .now
+                if initialDraft.day == previousDay {
+                    initialDraft = Draft(storeID: initialDraft.storeID, day: RecordDay.key(date),
+                                         wasPurchased: initialDraft.wasPurchased, memo: initialDraft.memo,
+                                         input: initialDraft.input, calculationVersion: initialDraft.calculationVersion)
+                }
+            }
             .onChange(of: editedRecordExists) { _, exists in
                 // 店舗と一緒に編集中の記録が削除されたら、保存せず一覧へ戻る
                 if !exists { dismiss() }

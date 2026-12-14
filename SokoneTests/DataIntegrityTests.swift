@@ -870,6 +870,25 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(try restored.fetch(FetchDescriptor<ProductTag>()).map(\.name), ["まとめ買い"])
     }
 
+    @MainActor
+    func testDeletedProductForgetsReplacementAcknowledgement() throws {
+        let suiteName = "SokoneTests.Forget.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let plans = RecordPlanStore(defaults: defaults, usesStoreKit: false)
+        let deleted = UUID()
+        let kept = UUID()
+        plans.choose(.advertising, allowingReplacementFor: deleted)
+        plans.choose(.advertising, allowingReplacementFor: kept)
+        plans.forgetProduct(deleted)
+        XCTAssertFalse(plans.canReplaceOldest(for: deleted))
+        XCTAssertTrue(plans.canReplaceOldest(for: kept))
+        // 開き直しても、削除した商品の同意は戻らない
+        let reopened = RecordPlanStore(defaults: defaults, usesStoreKit: false)
+        XCTAssertFalse(reopened.canReplaceOldest(for: deleted))
+        XCTAssertTrue(reopened.canReplaceOldest(for: kept))
+    }
+
     func testCentsRejectsFractionsBelowOneSen() {
         XCTAssertEqual(PriceRecord.cents(Decimal(string: "1211.76")!), 121176)
         XCTAssertNil(PriceRecord.cents(Decimal(1000) / 3))
