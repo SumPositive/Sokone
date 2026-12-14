@@ -29,6 +29,7 @@
 ## 開発ガイド
 
 - iOS 18以降。Xcodeで `Sokone.xcodeproj` を開き、`Sokone` スキームを選択
+- プロジェクト設定は `Sokone.xcodeproj` だけで管理する（XcodeGen は使わない）。Info.plist の項目は `AppInfo.plist` に直接書く
 - SwiftUIとSwiftDataを使用。アプリの言語は日本語（`ja`）
 - データ整合性のテストは `SokoneTests`、撮影テストは `SokoneUITests`
 - Debugでは「設定」→「デバッグ」から利用プランと、記録一覧の追加表示件数（10件／100件）を切り替え可能
