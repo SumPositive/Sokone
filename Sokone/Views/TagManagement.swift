@@ -13,10 +13,8 @@ enum ProductTagLimit {
     static let message = String(localized: "タグは30個まで登録できます")
 
     static func savedKeys(in context: ModelContext) throws -> Set<String> {
-        // マスター移行前の商品タグも、同じ名前は1個として上限に含める
-        let masters = try context.fetch(FetchDescriptor<ProductTag>())
-        let products = try context.fetch(FetchDescriptor<Product>())
-        return Set((masters.map(\.key) + products.flatMap(\.tags).map(searchKey)).filter { !$0.isEmpty })
+        // 商品のタグは起動時と復元時にタグ一覧へ登録済みのため、タグ一覧だけを数える
+        Set(try context.fetch(FetchDescriptor<ProductTag>()).map(\.key).filter { !$0.isEmpty })
     }
 
     static func allowsAdding(_ names: [String], to existing: Set<String>) -> Bool {
@@ -303,16 +301,22 @@ struct TagManagementSheet: View {
         let resolved = clean(oldKey == newKey ? newName : (tags.first { $0.id == newKey }?.name ?? newName))
         let edit = ProductTagEdit.rename(from: oldName, to: resolved)
         if master != nil || !affected.isEmpty {
-            if oldKey != newKey, destination != nil, let master {
-                context.delete(master)
-            } else if let master {
-                master.key = newKey
-                master.name = resolved
-            } else if destination == nil {
-                context.insert(ProductTag(name: resolved))
+            try saveChanges { mutation in
+                if oldKey != newKey, destination != nil, let master {
+                    context.delete(master)
+                } else if let master {
+                    mutation.preserve(master, \.key)
+                    mutation.preserve(master, \.name)
+                    master.key = newKey
+                    master.name = resolved
+                } else if destination == nil {
+                    context.insert(ProductTag(name: resolved))
+                }
+                for product in affected {
+                    mutation.preserve(product, \.tagNames)
+                    product.tags = edit.applying(to: product.tags)
+                }
             }
-            for product in affected { product.tags = edit.applying(to: product.tags) }
-            try saveChanges()
         }
         applyToDraft(edit)
     }
@@ -322,9 +326,13 @@ struct TagManagementSheet: View {
         let affected = productsUsing(name)
         let edit = ProductTagEdit.remove(name)
         if master != nil || !affected.isEmpty {
-            if let master { context.delete(master) }
-            for product in affected { product.tags = edit.applying(to: product.tags) }
-            try saveChanges()
+            try saveChanges { mutation in
+                if let master { context.delete(master) }
+                for product in affected {
+                    mutation.preserve(product, \.tagNames)
+                    product.tags = edit.applying(to: product.tags)
+                }
+            }
         }
         applyToDraft(edit)
     }
@@ -335,9 +343,9 @@ struct TagManagementSheet: View {
         onEdit(edit)
     }
 
-    private func saveChanges() throws {
-        do { try context.saveCatalogChanges(.tags) } catch {
-            context.rollback()
+    private func saveChanges(_ apply: (inout CatalogMutation) -> Void) throws {
+        // 失敗した場合は、このタグ編集で加えた変更だけを取り消し、画面のモデルにも書き戻す
+        do { try context.performCatalogMutation(.tags) { apply(&$0) } } catch {
             throw TagManagementError.saveFailed
         }
     }

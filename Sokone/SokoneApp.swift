@@ -22,8 +22,11 @@ struct SokoneApp: App {
     // アカウントや同期を使わず端末に保存する
     private let storage: Result<ModelContainer, Error> = Result {
         let container = try makeContainer()
+        let context = container.mainContext
         // 比較用の金額を追加する前の記録に、一度だけ値を補う（補完済みなら対象は0件）
-        try? container.mainContext.fillMissingTotalCents()
+        try? context.fillMissingTotalCents()
+        // タグ一覧に無い商品タグがあれば登録し、タグ一覧と割り当てを一致させる
+        if ((try? context.insertMissingTagMasters()) ?? 0) > 0 { try? context.save() }
         return container
     }
 

@@ -831,6 +831,45 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(try context.fillMissingTotalCents(), 0)
     }
 
+    @MainActor
+    func testFailedMutationKeepsEarlierUnsavedChanges() throws {
+        let context = try makeContext()
+        let (product, store, _) = try seed(context)
+        // この操作より前の未保存の変更は、操作が失敗しても失われない
+        product.memo = "先に変更したメモ"
+        XCTAssertThrowsError(try context.performCatalogMutation(.stores, persist: { _ in throw SimulatedError.failure }) { mutation in
+            mutation.preserve(store, \.name)
+            store.name = "失敗する変更"
+        })
+        XCTAssertEqual(store.name, "いつもの店")
+        XCTAssertEqual(product.memo, "先に変更したメモ")
+        let reopened = ModelContext(context.container)
+        XCTAssertEqual(try reopened.fetch(FetchDescriptor<Product>()).first?.memo, "先に変更したメモ")
+        XCTAssertEqual(try reopened.fetch(FetchDescriptor<Store>()).first?.name, "いつもの店")
+    }
+
+    @MainActor
+    func testProductTagsAlwaysHaveMasters() throws {
+        let context = try makeContext()
+        let (product, _, _) = try seed(context)
+        // タグ一覧に無い商品タグ（表記ゆれの重複を含む）を、1件ずつ登録する
+        product.tags = ["食品", "特売", "ﾄｸﾊﾞｲ", "Sale", "sale"]
+        try context.save()
+        XCTAssertEqual(try context.insertMissingTagMasters(), 3)
+        try context.save()
+        XCTAssertEqual(try context.insertMissingTagMasters(), 0)
+        XCTAssertEqual(try ProductTagLimit.savedKeys(in: context),
+                       Set(["食品", "特売", "ﾄｸﾊﾞｲ", "Sale"].map(searchKey)))
+
+        // 商品だけにタグが残るバックアップを読み込んでも、タグ一覧に登録される
+        var backup = try SokoneBackup.snapshot(in: context)
+        backup.tags = []
+        backup.products[0].tagNames = "まとめ買い"
+        let restored = try makeContext()
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .plus)
+        XCTAssertEqual(try restored.fetch(FetchDescriptor<ProductTag>()).map(\.name), ["まとめ買い"])
+    }
+
     func testCentsRejectsFractionsBelowOneSen() {
         XCTAssertEqual(PriceRecord.cents(Decimal(string: "1211.76")!), 121176)
         XCTAssertNil(PriceRecord.cents(Decimal(1000) / 3))

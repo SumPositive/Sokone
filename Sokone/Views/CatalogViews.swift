@@ -678,19 +678,24 @@ struct CatalogHome: View {
         let visibleIDs = Set(originalIDs)
         var replacement = moved.makeIterator()
 
-        // 絞り込み中は表示中の商品の位置だけを入れ替える
-        for (index, product) in products.sorted(by: manualPrecedes).enumerated() {
-            let item = visibleIDs.contains(product.id) ? replacement.next() ?? product : product
-            if item.manualOrder != index { item.manualOrder = index }
-        }
+        let manuallyOrdered = products.sorted(by: manualPrecedes)
         do {
-            try context.save()
+            // 失敗した場合は、この並べ替えだけを取り消す
+            try context.performCatalogMutation([]) { mutation in
+                // 絞り込み中は表示中の商品の位置だけを入れ替える
+                for (index, product) in manuallyOrdered.enumerated() {
+                    let item = visibleIDs.contains(product.id) ? replacement.next() ?? product : product
+                    if item.manualOrder != index {
+                        mutation.preserve(item, \.manualOrder)
+                        item.manualOrder = index
+                    }
+                }
+            }
             // ドラッグ後の順序を保存できたら、一時的な先頭表示を解除する
             newlyAddedProductIDs.removeAll()
             catalogRows = sortedRows(catalogRows, products: products)
             reorderError = false
         } catch {
-            context.rollback()
             reorderError = true
         }
     }
@@ -1135,23 +1140,31 @@ struct ProductEditor: View {
             // メモだけを変更した場合は、一覧の集計をやり直さない
             if product == nil || item.name != clean(name) || item.archived != archived { changes.insert(.products) }
             if item.tags != tags || !newMasters.isEmpty { changes.insert(.tags) }
-            for name in newMasters {
-                context.insert(ProductTag(name: name))
-            }
-            item.name = clean(name)
             let savedMemo = memoToSave
-            item.memo = savedMemo.isEmpty ? nil : savedMemo
-            item.tags = tags
-            item.archived = archived
-            if product == nil { context.insert(item) }
-            try context.saveCatalogChanges(changes)
+            // 失敗した場合は、この保存で加えた変更だけを取り消す
+            try context.performCatalogMutation(changes) { mutation in
+                if product != nil {
+                    // 画面が参照している商品にも、失敗時は元の値を書き戻す
+                    mutation.preserve(item, \.name)
+                    mutation.preserve(item, \.memo)
+                    mutation.preserve(item, \.tagNames)
+                    mutation.preserve(item, \.archived)
+                }
+                for name in newMasters {
+                    context.insert(ProductTag(name: name))
+                }
+                item.name = clean(name)
+                item.memo = savedMemo.isEmpty ? nil : savedMemo
+                item.tags = tags
+                item.archived = archived
+                if product == nil { context.insert(item) }
+            }
             onSave(item)
             dismiss()
         } catch let limit as CatalogRegistrationLimit {
             if product != nil { archived = true }
             registrationLimit = limit
         } catch {
-            context.rollback()
             self.error = "商品を保存できませんでした"
         }
     }
@@ -1435,18 +1448,26 @@ struct StoreEditor: View {
         let item = store ?? Store(name: clean(name))
         // 電話番号だけの変更は店舗一覧の表示や順序に影響しない
         let affectsCatalog = store == nil || item.name != clean(name) || item.address != clean(address) || item.archived != archived
-        item.name = clean(name)
-        item.address = clean(address)
-        item.phone = clean(phone)
-        item.archived = archived
-        if store == nil { context.insert(item) }
         do {
-            try context.saveCatalogChanges(affectsCatalog ? .stores : [])
+            // 失敗した場合は、この保存で加えた変更だけを取り消す
+            try context.performCatalogMutation(affectsCatalog ? .stores : []) { mutation in
+                if store != nil {
+                    // 画面が参照している店舗にも、失敗時は元の値を書き戻す
+                    mutation.preserve(item, \.name)
+                    mutation.preserve(item, \.address)
+                    mutation.preserve(item, \.phone)
+                    mutation.preserve(item, \.archived)
+                }
+                item.name = clean(name)
+                item.address = clean(address)
+                item.phone = clean(phone)
+                item.archived = archived
+                if store == nil { context.insert(item) }
+            }
             onSave(item)
             // 追加した店舗は選択コールバックでシートを閉じ、既存の店舗は編集元の一覧へ戻る
             if store != nil { dismiss() }
         } catch {
-            context.rollback()
             self.error = "店舗を保存できませんでした"
         }
     }

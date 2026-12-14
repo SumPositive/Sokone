@@ -95,6 +95,9 @@ struct RecordPhotoReference: Codable, Hashable, Identifiable, Sendable {
 
 @Model
 final class PriceRecord {
+    // 商品ごとの履歴（記録日・登録日時の順）と、店舗の削除・集計で使う検索を速くする
+    #Index<PriceRecord>([\.productID, \.day, \.createdAt], [\.storeID])
+
     static let memoLimit = 100
 
     @Attribute(.unique) var id: UUID
@@ -235,6 +238,23 @@ enum SokoneSchemaV1: VersionedSchema {
 }
 
 extension ModelContext {
+    // 商品に付いたタグは必ずタグ一覧にも登録し、タグ一覧を件数・候補の唯一の基準にする
+    // 未保存の追加分も含めて調べるため、復元の途中でも使える
+    @discardableResult
+    func insertMissingTagMasters() throws -> Int {
+        var known = Set(try fetch(FetchDescriptor<ProductTag>()).map(\.key))
+        var added = 0
+        for product in try fetch(FetchDescriptor<Product>()) {
+            for name in product.tags {
+                let key = searchKey(name)
+                guard !key.isEmpty, known.insert(key).inserted else { continue }
+                insert(ProductTag(name: name))
+                added += 1
+            }
+        }
+        return added
+    }
+
     // 比較用の金額を持たない記録に、保存済みの計算結果から値を補う
     @discardableResult
     func fillMissingTotalCents() throws -> Int {
@@ -406,6 +426,9 @@ extension ModelContext {
     func performCatalogMutation<T>(_ changes: CatalogChanges,
                                    persist: (ModelContext) throws -> Void = { try $0.save() },
                                    _ mutate: (inout CatalogMutation) throws -> T) throws -> T {
+        // 失敗時の rollback は未保存の変更をすべて捨てるため、
+        // この操作より前の変更は先に確定し、取り消す範囲をこの操作だけにする
+        if hasChanges { try save() }
         var mutation = CatalogMutation()
         do {
             let value = try mutate(&mutation)

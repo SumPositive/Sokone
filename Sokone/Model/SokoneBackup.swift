@@ -335,6 +335,8 @@ extension SokoneBackup {
                 }
                 item.apply(to: store)
             }
+            // 旧バックアップで商品だけに残っていたタグも、タグ一覧に登録する
+            try context.insertMissingTagMasters()
             var recordAdded = 0
             for item in backup.records {
                 if let record = records[item.id] {

@@ -95,12 +95,18 @@ final class AutomaticBackup {
             let owner = sourceID
             let previousDigest = lastDigest
             let count = Self.generationCount
-            let result = try await Task.detached(priority: .utility) {
+            let outcome = try await Task.detached(priority: .utility) {
                 try AutomaticBackupFiles.save(backup, to: bookmark, owner: owner,
                                               previousDigest: previousDigest, keeping: count)
             }.value
             guard self.bookmark == bookmark else { return }
-            if let result {
+            if let refreshed = outcome.refreshedBookmark {
+                // フォルダの移動などで古くなった参照を作り直し、次回からはそれを使う
+                // 保存先は変わらないため、実行中の自動保存は続ける
+                self.bookmark = refreshed
+                defaults.set(refreshed, forKey: "automaticBackup.folder")
+            }
+            if let result = outcome.digest {
                 lastSavedAt = backup.exportedAt
                 defaults.set(lastSavedAt, forKey: "automaticBackup.lastSaved")
                 lastDigest = result
@@ -117,13 +123,26 @@ final class AutomaticBackup {
 
 // ファイルの処理はメインスレッドを離れ、保存先へのアクセスとファイル協調をまとめて行う
 enum AutomaticBackupFiles {
+    struct Outcome: Sendable {
+        // 新しい世代を書き出した場合だけ、その内容のダイジェスト
+        let digest: Data?
+        // 参照が古くなっていた場合に作り直したブックマーク
+        let refreshedBookmark: Data?
+    }
+
     static func save(_ backup: SokoneBackup, to bookmark: Data, owner: UUID,
-                     previousDigest: Data?, keeping count: Int) throws -> Data? {
+                     previousDigest: Data?, keeping count: Int) throws -> Outcome {
         var stale = false
         let folder = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
-        guard !stale, folder.startAccessingSecurityScopedResource() else { throw CocoaError(.fileWriteNoPermission) }
+        guard folder.startAccessingSecurityScopedResource() else { throw CocoaError(.fileWriteNoPermission) }
         defer { folder.stopAccessingSecurityScopedResource() }
-        return try save(backup, in: folder, owner: owner, previousDigest: previousDigest, keeping: count)
+        // 古い参照でも解決できたフォルダには書き込み、アクセス中に参照を作り直す
+        // 作り直せなくても、今回の保存は続ける
+        let refreshed = stale
+            ? try? folder.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            : nil
+        let digest = try save(backup, in: folder, owner: owner, previousDigest: previousDigest, keeping: count)
+        return Outcome(digest: digest, refreshedBookmark: refreshed)
     }
 
     static func save(_ backup: SokoneBackup, in folder: URL, owner: UUID,
