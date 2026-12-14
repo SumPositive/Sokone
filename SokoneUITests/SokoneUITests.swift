@@ -6,8 +6,9 @@ final class SokoneUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         setupSnapshot(app)
-        // 保存済みの並べ替えやタグパネルの設定に左右されず撮影する
+        // 13件のサンプル履歴から新規記録に進めるよう、撮影時だけプレミアムを選ぶ
         app.launchArguments += ["-SOKONE_SCREENSHOTS", "-AppleLocale", "ja_JP",
+                                "-recordPlan.debugPreview", "plus",
                                 "-catalogSortOrder", "よく見る", "-catalogTagPanelRows", "3"]
         app.launch()
 
@@ -26,7 +27,7 @@ final class SokoneUITests: XCTestCase {
         // 過去の底値578円と買いどき上限618円の間にある税込価格を入力する
         app.buttons["今日の価格を記録する"].tap()
         let total = app.buttons["実質価格（税込）"]
-        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertTrue(total.waitForExistence(timeout: 15), "新しい記録の価格入力シートが開きませんでした")
         total.tap()
         for digit in ["6", "0", "8"] { app.buttons[digit].tap() }
         // 実質価格から「次へ」で入力を確定して記録画面に戻る

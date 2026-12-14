@@ -542,6 +542,8 @@ struct PurchasePriceHistory: View {
     @State private var sortOption: SortOption = .date
     @State private var recordDestination: RecordDestination?
     @State private var selectedChartDays: [Int] = []
+    @State private var showingPriceChartHelp = false
+    @State private var showingRecordListHelp = false
     @State private var ascending = false
     let product: Product
     let onEditProduct: () -> Void
@@ -598,7 +600,7 @@ struct PurchasePriceHistory: View {
             }
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    chartSummary(latestPurchase: latestPurchase, ceiling: reference.buyTimeCeiling)
+                    chartSummary(latestPurchase: latestPurchase, reference: reference)
                     RecentPriceChart(history: history, reference: reference) {
                         selectedChartDays = $0
                     }
@@ -607,12 +609,15 @@ struct PurchasePriceHistory: View {
                     HistoryRecordEditButton(open: { recordDestination = RecordDestination(id: record.id) }) { label }
                 }
             } header: {
-                // 価格の推移パネルに税込価格であることを示す
-                panelHeading("税込価格")
+                HStack(spacing: 7) {
+                    panelHeading("税込価格")
+                    panelHelpButton("税込価格のヘルプ") { showingPriceChartHelp = true }
+                }
+                .padding(.vertical, -4)
             }
             PagedRecordSection(rows: orderedRows, resetID: AnyHashable(sortSelection),
                                moreTitle: sortOption == .date && !ascending ? "さらに過去を見る" : "続きを見る",
-                               countLabel: recordCountLabel, top: {
+                               countLabel: recordCountLabel, onShowHelp: { showingRecordListHelp = true }, top: {
                 if orderedRows.isEmpty {
                     Text("記録がありません").foregroundStyle(.secondary)
                 } else {
@@ -634,6 +639,29 @@ struct PurchasePriceHistory: View {
         .navigationDestination(item: $recordDestination) { destination in
             priceRecordEditor(records.first { $0.id == destination.id })
         }
+        .sheet(isPresented: $showingPriceChartHelp) {
+            // グラフの見方と買いどきの算出に使う記録の優先順を案内する
+            HelpTextSheet(text: """
+                **グラフの見方**
+                点は税込価格、線は日ごとの最安値です。✓は購入済み。点をタップすると詳細を表示します。
+
+                **買いどきの求め方**
+                ① 直近90日の購入価格
+                ② 同じ期間の価格記録
+                ③ それ以前の価格記録
+                最初に記録がある項目から、新しい順に最大5件の中央値を求めます。緑の帯はその価格以下です。
+                """)
+        }
+        .sheet(isPresented: $showingRecordListHelp) {
+            // 並べ替えと、利用プランごとの件数表示を案内する
+            HelpTextSheet(text: """
+                **並べ替え**
+                「日付」か「価格」をタップします。同じ項目をもう一度タップすると順序が逆になります。
+
+                **件数と上限**
+                見出しの右は、この商品の「現在の件数 / 上限」です。プレミアムは現在の件数だけを表示します。上限に達したら、最も古い記録を新しい記録に入れ替えられます。
+                """)
+        }
         .navigationTitle("価格の推移")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -647,12 +675,12 @@ struct PurchasePriceHistory: View {
         return "\(records.count)件"
     }
 
-    private func chartSummary(latestPurchase: Decimal?, ceiling: Decimal?) -> some View {
+    private func chartSummary(latestPurchase: Decimal?, reference: PriceTrendReference) -> some View {
         let colors = SokonePalette(colorScheme: colorScheme)
         // 購入記録がない場合も見出しと金額欄の高さを保つ
         let latestAmount = latestPurchase.map { yenText($0) } ?? Text(verbatim: " ")
         return Group {
-            if let ceiling {
+            if let ceiling = reference.buyTimeCeiling {
                 // 左右が1行ずつ表示できる、最も大きな共通フォントを使う
                 ViewThatFits(in: .horizontal) {
                     pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .body, colors: colors)
@@ -685,6 +713,7 @@ struct PurchasePriceHistory: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: .trailing, spacing: 3) {
+                // 算出に使った記録の件数にかかわらず同じ見出しを表示する
                 Text("買いどき").font(.caption).fixedSize()
                 decimalText(String(localized: "\(yen(ceiling))以下"))
                     .font(font.weight(.semibold)).monospacedDigit().lineLimit(1)
@@ -803,6 +832,7 @@ private struct PagedRecordSection<Row: Identifiable, Top: View, RowView: View>: 
     var resetID: AnyHashable?
     var moreTitle: LocalizedStringKey = "さらに過去を見る"
     var countLabel: LocalizedStringKey?
+    var onShowHelp: (() -> Void)?
     @ViewBuilder let top: () -> Top
     @ViewBuilder let rowContent: (Row) -> RowView
     @State private var requestedCount: Int?
@@ -835,6 +865,11 @@ private struct PagedRecordSection<Row: Identifiable, Top: View, RowView: View>: 
         } header: {
             HStack(spacing: 8) {
                 panelHeading("記録一覧")
+                // ヘルプを用意した画面だけ、件数とは別に見出しのすぐ右へ置く
+                if let onShowHelp {
+                    panelHelpButton("記録一覧のヘルプ", action: onShowHelp)
+                        .padding(.vertical, -4)
+                }
                 if let countLabel {
                     Spacer(minLength: 0)
                     Text(countLabel)

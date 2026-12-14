@@ -19,13 +19,21 @@ final class RecordPlanStore {
     private enum Entitlement { case checking, none, plus, unverified }
 
     static let productID = "com.azukid.sokone.plus"
-    // 商品別の入れ替えについて、旧上限での確認とは分けて記録する
-    private static let acknowledgementKey = "recordPlan.confirmedProductRolling"
+    // 商品ごとの同意を、以前のプラン全体に対する同意とは別に保存する
+    private static let acknowledgementKey = "recordPlan.confirmedRollingProductIDs"
     private let defaults: UserDefaults
     private let usesStoreKit: Bool
-    private var entitlement: Entitlement
+    // 購入や復元でプレミアムに切り替わった場合も、以前の確認をリセットする
+    private var entitlement: Entitlement {
+        didSet {
+            if (oldValue == .plus) != (entitlement == .plus) {
+                acknowledgedProductIDs.removeAll()
+                defaults.removeObject(forKey: Self.acknowledgementKey)
+            }
+        }
+    }
     private var freePlan: RecordPlan
-    private var acknowledgedPlans: Set<String>
+    private var acknowledgedProductIDs: Set<String>
     private var refreshGeneration = 0
 
     private(set) var product: StoreKit.Product?
@@ -39,23 +47,27 @@ final class RecordPlanStore {
         entitlement = usesStoreKit ? .checking : .none
         let storedPlan = defaults.string(forKey: "recordPlan.freeChoice")
         freePlan = storedPlan == RecordPlan.advertising.rawValue ? .advertising : .free
-        acknowledgedPlans = Set(defaults.stringArray(forKey: Self.acknowledgementKey) ?? [])
+        acknowledgedProductIDs = Set(defaults.stringArray(forKey: Self.acknowledgementKey) ?? [])
         #if DEBUG
         debugPlan = defaults.string(forKey: Self.debugPlanKey).flatMap(RecordPlan.init(rawValue:))
-        debugAcknowledgedPlans = Set(defaults.stringArray(forKey: Self.debugAcknowledgementKey) ?? [])
+        debugAcknowledgedProductIDs = Set(defaults.stringArray(forKey: Self.debugAcknowledgementKey) ?? [])
         #endif
     }
 
     #if DEBUG
     private static let debugPlanKey = "recordPlan.debugPreview"
-    private static let debugAcknowledgementKey = "recordPlan.debugConfirmedProductRolling"
-    private var debugAcknowledgedPlans: Set<String>
+    private static let debugAcknowledgementKey = "recordPlan.debugConfirmedRollingProductIDs"
+    private var debugAcknowledgedProductIDs: Set<String>
 
     // デバッグの選択と入れ替えの同意を、実際のプランの設定と分けて保存する
     var debugPlan: RecordPlan? {
         didSet {
             defaults.set(debugPlan?.rawValue, forKey: Self.debugPlanKey)
-            if oldValue != debugPlan { offer = nil }
+            if oldValue != debugPlan {
+                debugAcknowledgedProductIDs.removeAll()
+                defaults.removeObject(forKey: Self.debugAcknowledgementKey)
+                offer = nil
+            }
         }
     }
     #endif
@@ -77,15 +89,18 @@ final class RecordPlanStore {
         #endif
     }
 
-    private var activeAcknowledgements: Set<String> {
+    private var activeAcknowledgedProductIDs: Set<String> {
         #if DEBUG
-        if isUsingDebugPlan { return debugAcknowledgedPlans }
+        if isUsingDebugPlan { return debugAcknowledgedProductIDs }
         #endif
-        return acknowledgedPlans
+        return acknowledgedProductIDs
+    }
+
+    func canReplaceOldest(for productID: UUID) -> Bool {
+        canConfirmFreePlan && activeAcknowledgedProductIDs.contains(productID.uuidString)
     }
 
     var showsAds: Bool { canConfirmFreePlan && plan.showsAds }
-    var canReplaceOldest: Bool { canConfirmFreePlan && activeAcknowledgements.contains(plan.rawValue) }
     var canConfirmFreePlan: Bool { isUsingDebugPlan ? plan != .plus : entitlement == .none }
     var isCheckingPurchase: Bool { entitlement == .checking && !isUsingDebugPlan }
 
@@ -101,26 +116,28 @@ final class RecordPlanStore {
         saveFreePlan(choice)
     }
 
-    func choose(_ choice: RecordPlan, confirmsRolling: Bool = false) {
+    func choose(_ choice: RecordPlan, allowingReplacementFor productID: UUID? = nil) {
         guard choice != .plus, canConfirmFreePlan else { return }
+        chooseInSettings(choice)
+        guard let productID else { return }
+        // 入れ替えの同意は、案内を表示した商品にだけ適用する
         #if DEBUG
         if isUsingDebugPlan {
-            debugPlan = choice
-            if confirmsRolling {
-                debugAcknowledgedPlans.insert(choice.rawValue)
-                defaults.set(Array(debugAcknowledgedPlans), forKey: Self.debugAcknowledgementKey)
-            }
+            debugAcknowledgedProductIDs.insert(productID.uuidString)
+            defaults.set(Array(debugAcknowledgedProductIDs), forKey: Self.debugAcknowledgementKey)
             return
         }
         #endif
-        saveFreePlan(choice)
-        if confirmsRolling {
-            acknowledgedPlans.insert(choice.rawValue)
-            defaults.set(Array(acknowledgedPlans), forKey: Self.acknowledgementKey)
-        }
+        acknowledgedProductIDs.insert(productID.uuidString)
+        defaults.set(Array(acknowledgedProductIDs), forKey: Self.acknowledgementKey)
     }
 
     private func saveFreePlan(_ choice: RecordPlan) {
+        // 同じプランを選び直した場合は、確認済みの商品を保持する
+        if freePlan != choice {
+            acknowledgedProductIDs.removeAll()
+            defaults.removeObject(forKey: Self.acknowledgementKey)
+        }
         freePlan = choice
         defaults.set(choice.rawValue, forKey: "recordPlan.freeChoice")
     }
@@ -130,7 +147,8 @@ final class RecordPlanStore {
     func requestRecordStart(for product: Product, in context: ModelContext,
                             onReady: @escaping () -> Void, onFailure: @escaping () -> Void) {
         do {
-            _ = try context.requiresPriceRecordReplacement(for: product.id, plan: plan, canReplaceOldest: canReplaceOldest)
+            _ = try context.requiresPriceRecordReplacement(for: product.id, plan: plan,
+                                                           canReplaceOldest: canReplaceOldest(for: product.id))
             onReady()
         } catch RecordCapacityError.needsChoice(let count), RecordCapacityError.alreadyOverLimit(let count) {
             // プラン選択や圧縮後に再確認し、入力できる状態になってから画面を開く

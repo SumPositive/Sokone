@@ -232,7 +232,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                         // 価格が入ったら、判定と購入状態、グラフの詳細を見出しなしの別パネルにまとめる
                         Section {
                             VStack(spacing: 2) {
-                                purchaseStatusRow(verdict: comparison.reference.verdict(for: comparison.draft.price))
+                                purchaseStatusRow(comparison: comparison)
                                 if !comparison.reference.chartRecords.isEmpty {
                                     RecentPriceChart(history: comparison.history, reference: comparison.reference,
                                                      comparison: comparison.draft) { selectedChartDays = $0 }
@@ -464,15 +464,16 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 reference: historyCache.reference(for: history, through: day))
     }
 
-    private func purchaseStatusRow(verdict: PriceTrendReference.Verdict?) -> some View {
+    private func purchaseStatusRow(comparison: RecordComparison) -> some View {
         HStack(spacing: 8) {
-            if let verdict {
+            if let verdict = comparison.reference.verdict(for: comparison.draft.price) {
                 let display = priceVerdict(verdict)
                 let isBuyTime = verdict == .buyTime
                 HStack(spacing: 3) {
                     Image(systemName: "circle.fill").font(.caption2)
                         .foregroundStyle(display.color)
                         .accessibilityHidden(true)
+                    // 価格の推移と同じ「買いどき」の表記を使う
                     Text(display.title)
                         .foregroundStyle(isBuyTime ? colors.buyTimeText : .primary)
                         .oneLineName()
@@ -715,8 +716,9 @@ struct PriceEditor<AdditionalContent: View>: View {
                 } else {
                     savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
                                                   listPrice: product.listPrice, input: input, result: result)
+                    // 同じ商品で入れ替えに同意している場合だけ、上限で古い記録を削除する
                     try context.insertPriceRecord(savedRecord, plan: recordPlans.plan,
-                                                  canReplaceOldest: recordPlans.canReplaceOldest)
+                                                  canReplaceOldest: recordPlans.canReplaceOldest(for: product.id))
                     mutation.preserve(product, \.lastSelectedStoreID)
                     product.lastSelectedStoreID = selectedStoreID
                 }

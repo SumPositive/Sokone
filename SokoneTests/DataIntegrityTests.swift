@@ -8,6 +8,91 @@ import XCTest
 final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
 
+    @MainActor
+    func testBuyTimeUsesOneRecentPurchaseAsTheCeiling() throws {
+        let product = Product(name: "フルグラ")
+        let today = 20261214
+        let observed = try makeRecord(for: product, day: 20261208, price: "739.58")
+        let pastPurchase = try makeRecord(for: product, day: RecordDay.offset(today, by: -90), price: "800")
+        pastPurchase.wasPurchased = true
+        let recentPurchase = try makeRecord(for: product, day: 20261208, price: "754")
+        recentPurchase.wasPurchased = true
+
+        let onePurchase = PriceHistorySnapshot(records: [observed, pastPurchase, recentPurchase])
+        // 購入価格1件を上限に使い、底値は購入の有無にかかわらず判定する
+        let reference = PriceTrendReference(onePurchase, through: today)
+        XCTAssertEqual(reference.buyTimeCeiling, 754)
+        XCTAssertEqual(reference.verdict(for: 750), .buyTime)
+        XCTAssertEqual(reference.verdict(for: 755), .expensive)
+        XCTAssertEqual(reference.verdict(for: 739), .bottom)
+
+        // 2件目の購入は、直近90日間の最初の日も算出対象にする
+        let secondPurchase = try makeRecord(for: product, day: RecordDay.offset(today, by: -89), price: "746")
+        secondPurchase.wasPurchased = true
+        let twoPurchases = PriceHistorySnapshot(records: [observed, pastPurchase, recentPurchase, secondPurchase])
+        let established = PriceTrendReference(twoPurchases, through: today)
+        XCTAssertEqual(established.buyTimeCeiling, 750)
+    }
+
+    @MainActor
+    func testBuyTimeUsesRecentRecordedPricesWhenThereAreNoRecentPurchases() throws {
+        let product = Product(name: "フルグラ")
+        let today = 20261214
+        let old = try makeRecord(for: product, day: RecordDay.offset(today, by: -90), price: "800")
+        old.wasPurchased = true
+        let future = try makeRecord(for: product, day: RecordDay.offset(today, by: 1), price: "900")
+        future.wasPurchased = true
+
+        // 購入がなくても、新しい価格記録5件から中央値を求める
+        let prices = ["740", "760", "780", "800", "820", "500"]
+        let recorded = try prices.enumerated().map { offset, price in
+            try makeRecord(for: product, day: RecordDay.offset(today, by: -offset), price: price)
+        }
+        let one = PriceHistorySnapshot(records: [recorded[0], old, future])
+        XCTAssertEqual(PriceTrendReference(one, through: today).buyTimeCeiling, 740)
+
+        let history = PriceHistorySnapshot(records: recorded + [old, future])
+        let reference = PriceTrendReference(history, through: today)
+        XCTAssertEqual(reference.buyTimeCeiling, 780)
+        XCTAssertEqual(reference.verdict(for: 770), .buyTime)
+        XCTAssertEqual(reference.verdict(for: 790), .expensive)
+    }
+
+    @MainActor
+    func testBuyTimeUsesUpToFiveOlderRecordsWhenThereAreNoRecentRecords() throws {
+        let product = Product(name: "比較商品")
+        let today = 20261214
+        let prices = ["100", "120", "140", "160", "180", "200"]
+        let older = try prices.enumerated().map { offset, price in
+            try makeRecord(for: product, day: RecordDay.offset(today, by: -90 - offset), price: price)
+        }
+        older[0].wasPurchased = true
+        let future = try makeRecord(for: product, day: RecordDay.offset(today, by: 1), price: "10")
+
+        // 古い購入と未購入を同じ基準で選び、新しい5件から中央値を求める
+        let history = PriceHistorySnapshot(records: Array(older.reversed()) + [future])
+        XCTAssertEqual(PriceTrendReference(history, through: today).buyTimeCeiling, 140)
+        let twoRecords = PriceHistorySnapshot(records: Array(older.prefix(2)))
+        XCTAssertEqual(PriceTrendReference(twoRecords, through: today).buyTimeCeiling, 110)
+        let futureOnly = PriceHistorySnapshot(records: [future])
+        XCTAssertNil(PriceTrendReference(futureOnly, through: today).buyTimeCeiling)
+    }
+
+    @MainActor
+    func testSingleRecordedPriceIsTheBuyTimeCeiling() throws {
+        let product = Product(name: "比較商品")
+        let today = 20261214
+        // 1件だけなら90日より前の価格も目安に使い、判定では底値を優先する
+        for offset in [0, -90] {
+            let record = try makeRecord(for: product, day: RecordDay.offset(today, by: offset), price: "754")
+            let reference = PriceTrendReference(PriceHistorySnapshot(records: [record]), through: today)
+            XCTAssertEqual(reference.buyTimeCeiling, 754)
+            XCTAssertEqual(reference.verdict(for: 753), .bottom)
+            XCTAssertEqual(reference.verdict(for: 754), .bottom)
+            XCTAssertEqual(reference.verdict(for: 755), .expensive)
+        }
+    }
+
     func testRecordListBatchesKeepPreviousRowsAndRespectRecordCount() {
         // 100件ずつ追加し、削除があっても表示件数を実在する記録内に収める
         let empty = RecordListBatch(recordCount: 0)
@@ -478,8 +563,13 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertFalse(plans.showsAds)
         let context = try makeContext()
         let product = Product(name: "対象商品")
+        let otherProduct = Product(name: "別の商品")
         context.insert(product)
-        for _ in 0..<10 { context.insert(try makeRecord(for: product)) }
+        context.insert(otherProduct)
+        for _ in 0..<10 {
+            context.insert(try makeRecord(for: product))
+            context.insert(try makeRecord(for: otherProduct))
+        }
         try context.save()
 
         // 上限の案内が閉じるまで入力を始めず、キャンセルしたら再開しない
@@ -488,18 +578,32 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(plans.offer?.productID, product.id)
         XCTAssertEqual(plans.offer?.plan, .free)
         XCTAssertFalse(started)
-        XCTAssertFalse(plans.canReplaceOldest)
+        XCTAssertFalse(plans.canReplaceOldest(for: product.id))
         plans.cancelRecordOffer()
         plans.resumePendingRecordStart()
         XCTAssertFalse(started)
 
+        // 同意済みの商品はそのまま開き、別の商品では上限シートを表示する
         plans.requestRecordStart(for: product, in: context, onReady: { started = true }, onFailure: { XCTFail() })
+        plans.choose(.free, allowingReplacementFor: product.id)
+        plans.offer = nil
+        plans.resumePendingRecordStart()
+        XCTAssertTrue(started)
+        started = false
+        plans.requestRecordStart(for: product, in: context, onReady: { started = true }, onFailure: { XCTFail() })
+        XCTAssertTrue(started)
+        XCTAssertNil(plans.offer)
+        started = false
+        plans.requestRecordStart(for: otherProduct, in: context, onReady: { started = true }, onFailure: { XCTFail() })
+        XCTAssertEqual(plans.offer?.productID, otherProduct.id)
+        XCTAssertEqual(plans.offer?.plan, .free)
+        XCTAssertFalse(started)
         plans.choose(.advertising)
         plans.offer = nil
         plans.resumePendingRecordStart()
         XCTAssertTrue(started)
         XCTAssertTrue(plans.showsAds)
-        XCTAssertFalse(plans.canReplaceOldest)
+        XCTAssertFalse(plans.canReplaceOldest(for: product.id))
 
         for _ in 10..<30 { context.insert(try makeRecord(for: product)) }
         try context.save()
@@ -507,21 +611,28 @@ final class DataIntegrityTests: XCTestCase {
         plans.requestRecordStart(for: product, in: context, onReady: { started = true }, onFailure: { XCTFail() })
         XCTAssertEqual(plans.offer?.plan, .advertising)
         XCTAssertFalse(started)
-        plans.choose(.advertising, confirmsRolling: true)
+        plans.choose(.advertising, allowingReplacementFor: product.id)
         plans.offer = nil
         plans.resumePendingRecordStart()
         XCTAssertTrue(started)
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PriceRecord>()), 30)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PriceRecord>()), 40)
 
         let reopened = RecordPlanStore(defaults: defaults, usesStoreKit: false)
         XCTAssertEqual(reopened.plan, .advertising)
-        XCTAssertTrue(reopened.canReplaceOldest)
+        XCTAssertTrue(reopened.canReplaceOldest(for: product.id))
         started = false
         reopened.requestRecordStart(for: product, in: context, onReady: { started = true }, onFailure: { XCTFail() })
         XCTAssertNil(reopened.offer)
         XCTAssertTrue(started)
-        reopened.choose(.free)
-        XCTAssertFalse(reopened.canReplaceOldest)
+
+        // プランを切り替えて元に戻しても以前の同意は再利用しない
+        reopened.chooseInSettings(.free)
+        XCTAssertFalse(reopened.canReplaceOldest(for: product.id))
+        reopened.chooseInSettings(.advertising)
+        started = false
+        reopened.requestRecordStart(for: product, in: context, onReady: { started = true }, onFailure: { XCTFail() })
+        XCTAssertEqual(reopened.offer?.plan, .advertising)
+        XCTAssertFalse(started)
     }
 
     @MainActor
@@ -657,16 +768,19 @@ final class DataIntegrityTests: XCTestCase {
         try context.save()
         reopened.requestRecordStart(for: product, in: context, onReady: { XCTFail() }, onFailure: { XCTFail() })
         XCTAssertEqual(reopened.offer?.plan, .free)
-        reopened.choose(.free, confirmsRolling: true)
-        XCTAssertTrue(reopened.canReplaceOldest)
+        reopened.choose(.free, allowingReplacementFor: product.id)
+        XCTAssertTrue(reopened.canReplaceOldest(for: product.id))
 
         // デバッグの選択と入れ替え同意を保持し、解除後は実際の設定に戻る
         let restored = RecordPlanStore(defaults: defaults, usesStoreKit: false)
         XCTAssertEqual(restored.debugPlan, .free)
-        XCTAssertTrue(restored.canReplaceOldest)
+        XCTAssertTrue(restored.canReplaceOldest(for: product.id))
+        restored.chooseInSettings(.advertising)
+        restored.chooseInSettings(.free)
+        XCTAssertFalse(restored.canReplaceOldest(for: product.id))
         restored.debugPlan = nil
         XCTAssertEqual(restored.plan, .advertising)
-        XCTAssertFalse(restored.canReplaceOldest)
+        XCTAssertFalse(restored.canReplaceOldest(for: product.id))
         XCTAssertNil(RecordPlanStore(defaults: defaults, usesStoreKit: false).debugPlan)
     }
     #endif
@@ -684,7 +798,7 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(plans.plan, .advertising)
         plans.chooseInSettings(.free)
         XCTAssertEqual(RecordPlanStore(defaults: defaults, usesStoreKit: false).plan, .free)
-        XCTAssertFalse(plans.canReplaceOldest)
+        XCTAssertFalse(plans.canReplaceOldest(for: UUID()))
     }
 
     @MainActor
@@ -716,10 +830,11 @@ final class DataIntegrityTests: XCTestCase {
     }
 
     @MainActor
-    private func makeRecord(for product: Product, storeID: UUID = Store.unknownID, day: Int = 20261212) throws -> PriceRecord {
+    private func makeRecord(for product: Product, storeID: UUID = Store.unknownID, day: Int = 20261212,
+                            price: String = "1211.76") throws -> PriceRecord {
         var input = PriceInput()
         input.mode = .direct
-        input.directPrice = "1211.76"
+        input.directPrice = price
         return try PriceRecord(productID: product.id, storeID: storeID, day: day, listPrice: nil, input: input,
                                result: PriceCalculator.calculate(input))
     }

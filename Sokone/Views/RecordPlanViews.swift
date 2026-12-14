@@ -4,7 +4,7 @@ import StoreKit
 import SwiftData
 import SwiftUI
 
-// 上限の案内と設定で、記録の入れ替えを同じ文言で説明する
+// 設定のヘルプで、上限に達した後の記録の入れ替えを説明する
 private let rollingRecordExplanation: LocalizedStringKey =
     "上限に達した商品も、記録を入れ替えて使い続けられます。新しい記録を保存するたびに、その商品の最も古い1件を削除します。"
 
@@ -58,24 +58,14 @@ struct RecordLimitSheet: View {
     var body: some View {
         let limit = offer.plan.recordLimitPerProduct ?? offer.count
         let overLimit = limit < offer.count
-        let required = offer.count - limit + 1
         return NavigationStack {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        // 商品・店舗の上限アラートと同じ順で、件数と追加方法を表示する
+                        // 現在の件数と上限を示し、直下の選択肢へ案内する
                         Text("現在\(offer.count)件／上限\(limit)件")
                             .font(.headline)
-                        Text("対象商品：\(offer.productName)")
-                        Text("この商品の記録を\(required)件削除すると、1件追加できます。")
-                        Text("設定の「利用プラン」で、上限の異なるプランを選べます。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if overLimit {
-                    Section {
-                        BackupExportRow(overLimit: offer)
+                        Text("記録を追加するには、以下のいずれかの方法を選んでください。")
                     }
                 }
                 Section {
@@ -83,37 +73,38 @@ struct RecordLimitSheet: View {
                         if overLimit {
                             plans.cancelRecordOffer()
                         } else {
-                            // 入れ替えに同意してから記録入力へ進む
-                            plans.choose(offer.plan, confirmsRolling: true)
+                            // この商品の入れ替えに同意してから記録入力へ進む
+                            plans.choose(offer.plan, allowingReplacementFor: offer.productID)
                             plans.offer = nil
                         }
                     } label: {
                         if overLimit {
-                            // 手動整理への操作にはプラン説明を表示しない
-                            PlanOption(title: "閉じて手動で整理する")
+                            // 手動で整理するときの上限を現在のプランに合わせる
+                            PlanOption(title: "手動で削除して\(limit)件以下にする")
                         } else {
+                            // 広告なし・広告付きとも、保存時にこの商品の古い記録を削除することを案内する
                             PlanOption(title: offer.plan == .free ? "広告なしで続ける" : "広告付きで続ける",
-                                       detail: offer.plan.planAllowance, detailColor: .primary)
+                                       detail: "新しい記録を保存すると、この商品の最も古い記録を1件削除します。",
+                                       detailColor: .primary)
                         }
                     }
                     .disabled(!plans.canConfirmFreePlan)
+                    // 手動整理の次にバックアップによる圧縮を案内する
+                    if overLimit {
+                        BackupExportRow(overLimit: offer)
+                    }
                     if offer.plan == .free {
                         Button {
                             // バナーの読み込み結果にかかわらず、選択した時点で広告付きの上限を適用する
                             plans.choose(.advertising)
                             plans.offer = nil
                         } label: {
-                            PlanOption(title: "プランを広告付きに変更する",
+                            PlanOption(title: "広告付きプランに変更する",
                                        detail: RecordPlan.advertising.planAllowance, detailColor: .primary)
                         }
                         .disabled(!plans.canConfirmFreePlan)
                     }
                     PlusPurchaseRow(isPlanChange: true)
-                } footer: {
-                    if offer.count == limit {
-                        // 現在のプランで続ける前に、古い記録が入れ替わることを伝える
-                        Text(rollingRecordExplanation)
-                    }
                 }
                 if !plans.canConfirmFreePlan {
                     Section {
@@ -323,6 +314,8 @@ private struct PlusPurchaseRow: View {
     }
 
     private var detailColor: Color { isPlanChange ? .primary : .secondary }
+    // 記録の上限シートでは、購入情報の取得状況にかかわらず同じ操作名を表示する
+    private let planChangeTitle: LocalizedStringKey = "プレミアムプランに変更する"
 
     var body: some View {
         Group {
@@ -331,7 +324,7 @@ private struct PlusPurchaseRow: View {
                     // デバッグ中は購入せずに、プレミアムの動作へ切り替える
                     plans.chooseInSettings(.plus)
                 } label: {
-                    PlanOption(title: isPlanChange ? "プランをプレミアムに変更する" : RecordPlan.plus.title,
+                    PlanOption(title: isPlanChange ? planChangeTitle : RecordPlan.plus.title,
                                detail: premiumBenefits, detailColor: detailColor)
                 }
             } else if let product = plans.product {
@@ -340,7 +333,7 @@ private struct PlusPurchaseRow: View {
                 } label: {
                     if isPlanChange {
                         // 上限の案内では操作名をそろえ、買い切り価格は説明の先頭に出す
-                        PlanOption(title: "プランをプレミアムに変更する",
+                        PlanOption(title: planChangeTitle,
                                    detail: "\(product.displayPrice)（買い切り）\n\(Text(premiumBenefits))",
                                    detailColor: detailColor)
                     } else {
@@ -356,7 +349,7 @@ private struct PlusPurchaseRow: View {
                         if plans.product == nil { notice = String(localized: "購入情報を取得できませんでした") }
                     }
                 } label: {
-                    PlanOption(title: isPlanChange ? "プランをプレミアムに変更する" : "買い切りの価格を確認",
+                    PlanOption(title: isPlanChange ? planChangeTitle : "買い切りの価格を確認",
                                detail: premiumBenefits, detailColor: detailColor)
                 }
             }

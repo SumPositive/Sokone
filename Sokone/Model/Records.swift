@@ -597,15 +597,16 @@ struct PriceTrendReference {
     let bottom: Decimal?
     let buyTimeCeiling: Decimal?
     static let comparisonDays = 10
-    private static let purchaseLookbackDays = 90
-    private static let maximumPurchases = 5
+    private static let buyTimeLookbackDays = 90
+    private static let buyTimeSampleLimit = 5
 
     init(_ history: PriceHistorySnapshot, through day: Int) {
         var chartRecords: [PriceRecord] = []
         var dayCount = 0
         var bottom: Decimal?
         var purchases: [Decimal] = []
-        let purchaseStart = RecordDay.offset(day, by: 1 - Self.purchaseLookbackDays)
+        var recentPrices: [Decimal] = []
+        let referenceStart = RecordDay.offset(day, by: 1 - Self.buyTimeLookbackDays)
         for record in history.records where record.day <= day {
             guard let price = history.prices[record.id] else { continue }
             // 描画範囲は画面幅で決め、判定の底値は記録がある直近10日分から求める
@@ -614,19 +615,30 @@ struct PriceTrendReference {
             if dayCount <= Self.comparisonDays {
                 bottom = min(bottom ?? price, price)
             }
-            // グラフの範囲とは別に、比較日を含む90日間の購入を新しい順に最大5件拾う
-            if purchaseStart <= record.day, purchases.count < Self.maximumPurchases, record.wasPurchased == true {
+            // 比較日を含む90日間から、購入価格と代わりに使える記録価格を新しい順に集める
+            guard referenceStart <= record.day else { continue }
+            if purchases.count < Self.buyTimeSampleLimit, record.wasPurchased == true {
                 purchases.append(price)
+            }
+            if recentPrices.count < Self.buyTimeSampleLimit {
+                recentPrices.append(price)
             }
         }
         self.chartRecords = chartRecords
         self.bottom = bottom
-        // 2件なら平均、3件以上なら中央値。端数は丸めず判定に使う
-        buyTimeCeiling = 2 <= purchases.count ? middlePrice(of: purchases.sorted()) : nil
+        // 期間内は購入価格を優先し、記録がなければ期間外の新しい記録を使う
+        let sample: [Decimal] = if !purchases.isEmpty {
+            purchases
+        } else if !recentPrices.isEmpty {
+            recentPrices
+        } else {
+            chartRecords.prefix(Self.buyTimeSampleLimit).compactMap { history.prices[$0.id] }
+        }
+        buyTimeCeiling = sample.isEmpty ? nil : middlePrice(of: sample.sorted())
     }
 
     func verdict(for price: Decimal) -> Verdict? {
-        // 底値と同額なら底値を優先し、上限と同額なら買いどきに含める
+        // 買いどきの範囲内でも、底値以下なら底値判定を優先する
         if let bottom, price <= bottom { return .bottom }
         guard let buyTimeCeiling else { return nil }
         return price <= buyTimeCeiling ? .buyTime : .expensive

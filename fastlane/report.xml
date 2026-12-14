@@ -5,17 +5,17 @@
     
     
       
-      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.000235">
+      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.000233">
         
       </testcase>
     
       
-      <testcase classname="fastlane.lanes" name="1: app_store_connect_api_key" time="0.002771">
+      <testcase classname="fastlane.lanes" name="1: app_store_connect_api_key" time="0.010324">
         
       </testcase>
     
       
-      <testcase classname="fastlane.lanes" name="2: deliver" time="24.180389">
+      <testcase classname="fastlane.lanes" name="2: deliver" time="13.345924">
         
       </testcase>
     

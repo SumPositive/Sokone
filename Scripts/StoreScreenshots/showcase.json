@@ -3,7 +3,7 @@
     {
       "source": "01Catalog", "file": "01Catalog", "slug": "products", "tone": "#365f9d", "lightColor": "#ffc94d",
       "ja": {"tab": "主画面", "title": "いつもの価格を<wbr>ひと目で", "text": "よく買う商品をタグで絞って、<wbr>直近の買い値を確認"},
-      "en": {"tab": "Product list", "title": "Your usual prices at a glance", "text": "Filter the products you buy often by tag and check their latest recorded prices."}
+      "en": {"tab": "Product list", "title": "Your usual prices at a glance", "text": "Filter the products you buy often by tag and check their latest purchase prices."}
     },
     {
       "source": "02CoffeePriceHistory", "file": "02PriceHistory", "slug": "history", "tone": "#1f6e8c", "lightColor": "#62c9ff",
@@ -12,14 +12,14 @@
     },
     {
       "source": "03NewRecordBuyTime", "file": "03BuyTime", "slug": "buy-time", "tone": "#246e55", "lightColor": "#63dba3",
-      "ja": {"tab": "新しい記録", "title": "今日は<wbr>買いどき？", "text": "店頭の税込価格を入力。<wbr>青い横線で自分の買い物履歴と比較"},
-      "en": {"tab": "New record", "title": "Is today a good time to buy?", "text": "Enter the tax-inclusive price. The blue line shows how it compares with your past prices."}
+      "ja": {"tab": "新しい記録", "title": "今日は<wbr>買いどき？", "text": "店頭の税込価格を入力。<wbr>オレンジの横線で自分の買い物履歴と比較"},
+      "en": {"tab": "New record", "title": "Is today a good time to buy?", "text": "Enter the tax-inclusive price. The orange line shows how it compares with your past prices."}
     }
   ],
   "devices": [
     {"name": "iPhone 17 Pro Max", "width": 1320, "height": 2868, "textHeight": 630, "screenWidth": 1050, "panelWidth": 1110,
-     "history": [[0.047, 0.301, 0.953, 0.624], [0.047, 0.682, 0.953, 0.966]],
-     "buyTime": [[0.062, 0.255, 0.938, 0.536], [0.048, 0.664, 0.952, 0.849]]},
+     "history": [[0.045, 0.292, 0.955, 0.625], [0.045, 0.635, 0.955, 0.966]],
+     "buyTime": [[0.045, 0.477, 0.955, 0.736], [0.045, 0.246, 0.955, 0.468]]},
     {"name": "iPad Pro 13-inch (M5)", "width": 2064, "height": 2752, "textHeight": 620, "screenWidth": 1700, "panelWidth": 1730,
      "history": [[0.023, 0.185, 0.977, 0.414], [0.023, 0.450, 0.977, 0.754]],
      "buyTime": [[0.033, 0.147, 0.967, 0.377], [0.022, 0.439, 0.978, 0.546]]},

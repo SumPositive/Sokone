@@ -5,6 +5,7 @@
 
 import Combine
 import CoreLocation
+import Observation
 import SafariServices
 import StoreKit
 import SwiftData
@@ -474,31 +475,28 @@ struct CatalogHome: View {
             TagManagementSheet(draftNames: .constant([]), onEdit: updateTagFilter)
         }
         .sheet(isPresented: $showingTagHelp) {
+            // 一覧の絞り込みとタグ編集の操作を案内する
             HelpTextSheet(text: """
-                **タグで商品を分類する**
-                一つの商品に複数のタグを付けられます。たとえば冷凍餃子に「冷凍」と「お気に入り」を付けると、どちらのタグからでも商品を探せます。
+                **タグで絞り込む**
+                タグをタップすると、そのタグの商品だけを表示します。「すべて」で解除し、「タグなし」で未分類の商品を表示します。下のハンドルで行数を調整できます。
 
-                商品をタップし、「価格の推移」の商品欄にある「編集」を開きます。「タグ」欄で付けたいタグを選んで保存します。選んだタグをもう一度タップすると外せます。候補にないタグは、名前を入力して「＋」で追加できます。
-
-                **商品一覧を絞り込む**
-                一覧の上でタグをタップすると、そのタグが付いた商品だけを表示します。「すべて」で絞り込みを解除し、「タグなし」でタグが一つも付いていない商品を表示します。タグパネル下のハンドルを上下に動かすと、表示する行数を調整できます。
-
-                **タグを管理する**
-                「タグ」見出しの右にある「編集」から、タグの名前の変更・削除ができます。タグを削除すると、商品からもそのタグが外れます。
+                **タグを付ける・管理する**
+                商品編集の「タグ」で選びます。複数選択でき、名前を入力して「＋」で追加できます。「タグ」見出しの「編集」から名前の変更や削除ができます。
                 """)
         }
         .sheet(isPresented: $showingProductHelp) {
+            // 商品の検索・並べ替えと価格を記録する操作を案内する
             HelpTextSheet(text: """
-                **商品の登録方法**
-                「探して無ければ追加」で既存の商品を探せます。新しく登録するには右の「＋」をタップし、16文字以内の商品名を入力して保存します。検索欄に入力した名前は追加画面に引き継がれます。メモやタグも一緒に登録できます。
+                **商品を探す・追加する**
+                商品名やメモで検索できます。追加するには「＋」をタップし、商品名を16文字以内で入力して保存します。
 
-                **登録した商品を開く**
-                商品の行をタップすると「価格の推移」が開きます。価格を追加するには「今日の価格を記録する」、商品名やタグなどを変更するには商品欄の「編集」をタップします。
+                **指定順で並べ替える**
+                「指定順」を選び、商品見出しの「並べ替え」をタップします。行の右端のハンドルを上下にドラッグし、「完了」をタップします。絞り込み中は表示中の商品だけを並べ替えられます。
 
-                **価格の比較方法**
-                内容量の増減を考慮して「100gあたり」などで比較する方法も検討しました。買い物のたびに内容量を確認して入力する手間がかかるため、商品1パッケージ分の税込価格で比較します。
+                **価格を記録・比較する**
+                商品をタップして「価格の推移」を開き、「今日の価格を記録する」を選びます。商品名やタグは商品欄の編集ボタンから変更できます。
 
-                内容量が増減しても、同じ商品として価格を記録できます。内容量の違いを残したいときは、記録のメモに書いておけます。
+                価格は1パッケージ分の税込価格で比較します。内容量の違いはメモに残せます。
                 """)
         }
         .sheet(item: $editorRequest) { request in
@@ -1681,6 +1679,9 @@ private struct AutomaticBackupRow: View {
     }
 }
 
+// 手動バックアップの保存先と読み込み元を揃える
+private let localBackupDirectory = URL.documentsDirectory.appendingPathComponent("Backups", isDirectory: true)
+
 /// 全記録をファイルに保存し、利用者が指定した場合だけ端末側を整理する
 struct BackupExportRow: View {
     @Environment(\.modelContext) private var modelContext
@@ -1693,6 +1694,7 @@ struct BackupExportRow: View {
 
     @State private var compress = false
     @State private var isPreparing = false
+    @State private var choosingBackupDestination = false
     @State private var confirmingCompression = false
     @State private var isPresentingExporter = false
     @State private var export: PreparedExport?
@@ -1761,12 +1763,16 @@ struct BackupExportRow: View {
             if compressionPlan != nil {
                 confirmingCompression = true
             } else {
-                startExport(keeping: nil)
+                choosingBackupDestination = true
             }
         } label: {
             if let overLimit, let limit = overLimit.plan.recordLimitPerProduct {
-                SettingsRowLabel(title: isPreparing ? "書き出し中…" : "バックアップして\(limit)件に圧縮",
-                                 systemImage: "square.and.arrow.up", busy: isPreparing)
+                // 上限シートでは、ほかの選択肢と同じ青文字の行に揃える
+                Text(isPreparing ? "書き出し中…" : "バックアップして\(limit)件に圧縮")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             } else {
                 SettingsRowLabel(title: isPreparing ? "書き出し中…" : "全ての記録を書き出す（バックアップ）",
                                  systemImage: "square.and.arrow.up",
@@ -1777,10 +1783,21 @@ struct BackupExportRow: View {
         // 圧縮は、ファイルの保存に進む前に削除範囲と以後の動作を確認する
         .buttonStyle(.plain)
         .disabled(compressionPlan.map { !canCompress(for: $0) } ?? false)
+        // 端末内の保存を選べば、ファイルアプリでフォルダをたどらずに書き出せる
+        .confirmationDialog("バックアップの保存先", isPresented: $choosingBackupDestination, titleVisibility: .visible) {
+            Button("Backupsに保存") { startExport(keeping: nil) }
+            Button("別の保存先を選ぶ") { startExport(keeping: nil, choosingDestination: true) }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("このiPhone内の「底値メモ → Backups」に保存できます。")
+        }
         .alert("バックアップ後に記録を圧縮しますか？", isPresented: $confirmingCompression,
                presenting: compressionPlan) { plan in
-            Button("書き出して圧縮", role: .destructive) {
+            Button("Backupsに保存して圧縮", role: .destructive) {
                 if canCompress(for: plan) { startExport(keeping: plan) }
+            }
+            Button("別の保存先を選ぶ") {
+                if canCompress(for: plan) { startExport(keeping: plan, choosingDestination: true) }
             }
             Button("キャンセル", role: .cancel) {}
         } message: { plan in
@@ -1792,8 +1809,10 @@ struct BackupExportRow: View {
             }
         }
         .fileExporter(isPresented: $isPresentingExporter, document: export?.document,
-                      contentTypes: [.json], defaultFilename: backupFilename,
+                      contentTypes: [.json], defaultFilename: backupFilename(for: export?.backup.exportedAt ?? .now),
                       onCompletion: finishExport, onCancellation: { export = nil })
+        // 書き出し画面を「このiPhone内」のバックアップ用フォルダから開く
+        .fileDialogDefaultDirectory(localBackupDirectory)
         .alert(item: $notice) { notice in
             Alert(title: Text(notice.title), message: notice.message, dismissButton: .default(Text("OK")) {
                 if notice.closesLimitSheet { plans.offer = nil }
@@ -1801,16 +1820,16 @@ struct BackupExportRow: View {
         }
     }
 
-    private var backupFilename: String {
+    private func backupFilename(for date: Date) -> String {
         let formatter = DateFormatter()
         // ファイル名の日付を端末の言語や暦によらず西暦でそろえる
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyyMMdd_HHmmss"
-        return "Sokone_Backup_\(formatter.string(from: export?.backup.exportedAt ?? .now))"
+        return "Sokone_\(formatter.string(from: date))"
     }
 
-    private func startExport(keeping plan: RecordPlan?) {
+    private func startExport(keeping plan: RecordPlan?, choosingDestination: Bool = false) {
         guard !isPreparing, export == nil else { return }
         isPreparing = true
         Task {
@@ -1818,12 +1837,29 @@ struct BackupExportRow: View {
             do {
                 // 記録を削除する前に、全データを同じ時点で取得する
                 let backup = try SokoneBackup.snapshot(in: modelContext)
-                let data = try await Task.detached(priority: .userInitiated) {
+                let folder = localBackupDirectory
+                let filename = backupFilename(for: backup.exportedAt)
+                let (data, savedURL) = try await Task.detached(priority: .userInitiated) { () -> (Data, URL?) in
                     // 圧縮の照合には、写真の参照を補う前のスナップショットを使う
-                    try backup.exportData()
+                    let data = try backup.exportData()
+                    if choosingDestination { return (data, nil) }
+
+                    // 書き出しを先に完了し、同じ秒のバックアップがあれば別名で残す
+                    let files = FileManager.default
+                    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                    var url = folder.appendingPathComponent("\(filename).json")
+                    if files.fileExists(atPath: url.path) {
+                        url = folder.appendingPathComponent("\(filename)_\(UUID().uuidString).json")
+                    }
+                    try data.write(to: url, options: .atomic)
+                    return (data, url)
                 }.value
                 export = PreparedExport(document: BackupDocument(data: data), backup: backup, compressionPlan: plan)
-                isPresentingExporter = true
+                if let savedURL {
+                    finishExport(.success(savedURL))
+                } else {
+                    isPresentingExporter = true
+                }
             } catch {
                 notice = .init(title: "書き出せませんでした", message: Text(verbatim: error.localizedDescription))
             }
@@ -1833,21 +1869,25 @@ struct BackupExportRow: View {
     private func finishExport(_ result: Result<URL, Error>) {
         defer { export = nil }
         switch result {
-        case .success:
+        case .success(let url):
             // ファイル保存と対象プランの確認がそろってから端末側を整理する
-            guard let export, let plan = export.compressionPlan else { return }
+            guard let export else { return }
+            guard let plan = export.compressionPlan else {
+                notice = .init(title: "バックアップを保存しました", message: Text(verbatim: url.lastPathComponent))
+                return
+            }
             guard canCompress(for: plan) else {
                 notice = .init(title: "バックアップを保存しました",
                                message: Text("プランの状態が変わったため、圧縮は行われませんでした。"))
                 return
             }
-            let reducesToLimit = overLimit != nil
             compress = false
             do {
                 let deleted = try export.backup.compressRecords(in: modelContext, keeping: keepCount(for: plan),
                                                                 productID: overLimit?.productID)
-                if reducesToLimit {
-                    plans.choose(plan, confirmsRolling: true)
+                if let overLimit {
+                    // 圧縮した商品だけ、次の記録で古い記録を入れ替えられるようにする
+                    plans.choose(plan, allowingReplacementFor: overLimit.productID)
                     let message: Text = plans.hasPendingRecordStart
                         ? Text("古い記録を\(deleted)件整理しました。続けて新しい記録を入力できます。")
                         : Text("古い記録を\(deleted)件整理しました。記録画面に戻って、もう一度「保存」を押してください。")
@@ -1891,9 +1931,53 @@ private struct BackupDocument: FileDocument {
 /// バックアップを読み込む。同じ記録は上書きし、無い記録は追加する
 private struct BackupImportRow: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     @Environment(RecordPlanStore.self) private var recordPlans
+    @State private var localBackupList: LocalBackupList?
+    @State private var pendingSelection: BackupSelection?
+    @State private var deletionAlert: BackupDeletionAlert?
     @State private var isPresentingImporter = false
     @State private var result: ImportResult?
+
+    private enum BackupSelection {
+        case localFile(URL)
+        case otherLocation
+    }
+
+    // Observationが生成する拡張から参照できるよう、同じファイル内に公開する
+    @Observable
+    fileprivate final class LocalBackupList: Identifiable {
+        let id = UUID()
+        var files: Result<[LocalBackupFile], Error>
+
+        init(files: Result<[LocalBackupFile], Error>) { self.files = files }
+    }
+
+    fileprivate struct LocalBackupFile: Identifiable {
+        let url: URL
+        let modified: Date?
+        var id: URL { url }
+
+        // 旧形式のファイル名も画面では新形式で表示する
+        var displayName: String {
+            url.lastPathComponent.replacingOccurrences(of: "Sokone_Backup_", with: "Sokone_", options: .anchored)
+        }
+    }
+
+    private enum BackupDeletionAlert: Identifiable {
+        case confirm(LocalBackupFile)
+        case latest
+        case failure(String)
+
+        var id: String {
+            switch self {
+            case .confirm(let file): file.url.absoluteString
+            case .latest: "latest"
+            case .failure: "failure"
+            }
+        }
+    }
 
     private struct ImportResult: Identifiable {
         let id = UUID()
@@ -1902,27 +1986,180 @@ private struct BackupImportRow: View {
     }
 
     var body: some View {
-        Button { isPresentingImporter = true } label: {
+        Button(action: showLocalBackups) {
             SettingsRowLabel(title: "バックアップを読み込む", systemImage: "square.and.arrow.down",
                              note: "同じ記録は上書きし、無い記録は追加します")
         }
-        .fileImporter(isPresented: $isPresentingImporter, allowedContentTypes: [.json],
+        .sheet(item: $localBackupList, onDismiss: openSelectedBackup) { list in
+            localBackupPicker(list)
+                .opaqueSheetBackground()
+        }
+        // 保存先がJSONを汎用ファイルとして扱っても選択できるようにし、選択後に形式を検証する
+        .fileImporter(isPresented: $isPresentingImporter, allowedContentTypes: [.data],
                       allowsMultipleSelection: false) { selection in
             switch selection {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                do {
-                    let backup = try SokoneBackup.decode(readData(from: url))
-                    importBackup(backup)
-                } catch {
-                    result = .init(title: "読み込めませんでした", message: error.localizedDescription)
-                }
+                restoreBackup(from: url)
             case .failure(let error):
                 result = .init(title: "読み込めませんでした", message: error.localizedDescription)
             }
         }
         .alert(item: $result) { result in
             Alert(title: Text(result.title), message: Text(result.message), dismissButton: .default(Text("OK")))
+        }
+    }
+
+    private var backupTimeFormat: Date.FormatStyle {
+        Date.FormatStyle(locale: RecordDay.gregorianLocale(locale), calendar: RecordDay.calendar, timeZone: timeZone)
+            .hour().minute().second()
+    }
+
+    private func localBackupPicker(_ list: LocalBackupList) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    switch list.files {
+                    case .success(let files):
+                        if files.isEmpty {
+                            Text("保存済みのバックアップはありません").foregroundStyle(.secondary)
+                        }
+                        ForEach(files) { file in
+                            localBackupRow(file, canDelete: file.id != files.first?.id)
+                        }
+                    case .failure(let error):
+                        Text(verbatim: error.localizedDescription).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    panelHeading("このiPhone内 → 底値メモ → Backups")
+                }
+                Section {
+                    Button("iCloud Driveなどから選ぶ") {
+                        pendingSelection = .otherLocation
+                        localBackupList = nil
+                    }
+                }
+            }
+            .sokoneListBackground()
+            .navigationTitle("バックアップを選ぶ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { localBackupList = nil } label: {
+                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                }
+            }
+            .alert(item: $deletionAlert) { alert in
+                switch alert {
+                case .confirm(let file):
+                    Alert(title: Text("このバックアップを削除しますか？"), message: Text(verbatim: file.displayName),
+                          primaryButton: .destructive(Text("削除")) { deleteLocalBackup(file, from: list) },
+                          secondaryButton: .cancel(Text("キャンセル")))
+                case .latest:
+                    Alert(title: Text("最新のバックアップは削除できません"))
+                case .failure(let message):
+                    Alert(title: Text("バックアップを削除できませんでした"), message: Text(verbatim: message))
+                }
+            }
+        }
+    }
+
+    private func localBackupRow(_ file: LocalBackupFile, canDelete: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                pendingSelection = .localFile(file.url)
+                localBackupList = nil
+            } label: {
+                // 日時とファイル名の領域を読み込みボタンにする
+                VStack(alignment: .leading, spacing: 3) {
+                    if let modified = file.modified {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            RecordDateText(date: modified, monthDayFont: .body, secondaryFont: .footnote,
+                                           monthDayColor: .accentColor)
+                            Text(modified, format: backupTimeFormat)
+                                .font(.body)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    Text(verbatim: file.displayName).font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+
+            // 最新の1件はゴミ箱をグレーで表示し、削除ボタンを無効にする
+            Button {
+                deletionAlert = .confirm(file)
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundStyle(canDelete ? Color.red : Color.secondary)
+                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canDelete)
+            .accessibilityLabel("バックアップを削除")
+            .accessibilityValue(Text(verbatim: file.displayName))
+        }
+    }
+
+    private func showLocalBackups() {
+        // 取得済みの一覧を渡してからシートを開き、初回も内容を表示する
+        localBackupList = LocalBackupList(files: readLocalBackups())
+    }
+
+    private func readLocalBackups() -> Result<[LocalBackupFile], Error> {
+        Result {
+            let files = FileManager.default
+            guard files.fileExists(atPath: localBackupDirectory.path) else { return [] }
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+            let urls = try files.contentsOfDirectory(at: localBackupDirectory,
+                                                     includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+            let backups = urls.compactMap { url -> LocalBackupFile? in
+                guard url.pathExtension.lowercased() == "json",
+                      let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
+                return LocalBackupFile(url: url, modified: values.contentModificationDate)
+            }
+            return backups.sorted {
+                ($1.modified ?? .distantPast, $1.url.lastPathComponent) < ($0.modified ?? .distantPast, $0.url.lastPathComponent)
+            }
+        }
+    }
+
+    private func deleteLocalBackup(_ file: LocalBackupFile, from list: LocalBackupList) {
+        do {
+            // 一覧の表示後にファイルが変わっても、現在の最新ファイルは削除しない
+            let files = try readLocalBackups().get()
+            list.files = .success(files)
+            guard let index = files.firstIndex(where: { $0.id == file.id }) else { return }
+            guard index != files.startIndex else {
+                deletionAlert = .latest
+                return
+            }
+
+            var coordinationError: NSError?
+            var removalError: Error?
+            NSFileCoordinator().coordinate(writingItemAt: file.url, options: .forDeleting, error: &coordinationError) { url in
+                do { try FileManager.default.removeItem(at: url) } catch { removalError = error }
+            }
+            if let coordinationError { throw coordinationError }
+            if let removalError { throw removalError }
+            list.files = readLocalBackups()
+        } catch {
+            deletionAlert = .failure(error.localizedDescription)
+        }
+    }
+
+    private func openSelectedBackup() {
+        // 一覧を閉じてから読み込み結果やシステムのファイル選択画面を表示する
+        let selection = pendingSelection
+        pendingSelection = nil
+        switch selection {
+        case .localFile(let url): restoreBackup(from: url)
+        case .otherLocation: isPresentingImporter = true
+        case nil: break
         }
     }
 
@@ -1943,9 +2180,15 @@ private struct BackupImportRow: View {
         return try Data(contentsOf: temporaryURL)
     }
 
-    private func importBackup(_ backup: SokoneBackup) {
+    private func restoreBackup(from url: URL) {
         do {
+            // 別の場所から選んだファイルも、拡張子とバックアップ形式を確認してから復元する
+            let fileExtension = url.pathExtension.lowercased()
+            guard fileExtension.isEmpty || fileExtension == "json" else {
+                throw SokoneBackup.RestoreError.notBackup
+            }
             // 価格記録は日付にかかわらず復元する
+            let backup = try SokoneBackup.decode(readData(from: url))
             let stats = try backup.restore(in: modelContext, plan: recordPlans.plan)
             let message = "商品 \(stats.productCount)件・店舗 \(stats.storeCount)件\n\n記録 \(stats.recordAdded + stats.recordUpdated)件（追加 \(stats.recordAdded)・上書き \(stats.recordUpdated)）"
             result = .init(title: "読み込みました", message: message)
