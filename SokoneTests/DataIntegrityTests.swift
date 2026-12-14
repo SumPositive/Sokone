@@ -227,6 +227,8 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(saved.productID, product.id)
         XCTAssertEqual(saved.storeID, store.id)
         XCTAssertEqual(saved.taxInclusiveTotal, Decimal(string: "1211.76"))
+        // 比較用の金額はバックアップに含めず、復元時に計算結果から作り直す
+        XCTAssertEqual(saved.totalCents, 121176)
         XCTAssertEqual(saved.memo, "特売\n残り2個")
         XCTAssertEqual(saved.wasPurchased, true)
         XCTAssertEqual(saved.input, record.input)
@@ -802,8 +804,44 @@ final class DataIntegrityTests: XCTestCase {
     }
 
     @MainActor
+    func testTotalCentsFollowsSavedResult() throws {
+        let context = try makeContext()
+        let product = Product(name: "比較用の金額")
+        let record = try makeRecord(for: product, price: "333.33")
+        context.insert(product)
+        context.insert(record)
+        XCTAssertEqual(record.totalCents, 33333)
+        XCTAssertEqual(record.taxInclusiveTotal, record.result?.total)
+
+        // 再計算した結果を保存すると、比較用の金額も同時に変わる
+        var input = PriceInput()
+        input.mode = .direct
+        input.directPrice = "298"
+        input.quantity = "3"
+        try record.setResult(PriceCalculator.calculate(input))
+        XCTAssertEqual(record.totalCents, 29800)
+        XCTAssertEqual(record.quantity, 3)
+        XCTAssertEqual(record.comparablePrice, record.result.map { $0.total / 3 })
+
+        // 補完前の記録は、保存済みの計算結果から値を補う
+        record.totalCents = nil
+        try context.save()
+        XCTAssertEqual(try context.fillMissingTotalCents(), 1)
+        XCTAssertEqual(record.totalCents, 29800)
+        XCTAssertEqual(try context.fillMissingTotalCents(), 0)
+    }
+
+    func testCentsRejectsFractionsBelowOneSen() {
+        XCTAssertEqual(PriceRecord.cents(Decimal(string: "1211.76")!), 121176)
+        XCTAssertNil(PriceRecord.cents(Decimal(1000) / 3))
+        XCTAssertNil(PriceRecord.cents(-1))
+        XCTAssertEqual(wholeYen(Decimal(string: "1211.76")!), 1211)
+        XCTAssertEqual(wholeYen(Decimal(string: "-10.5")!), -10)
+    }
+
+    @MainActor
     private func makeContext() throws -> ModelContext {
-        let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
+        let schema = Schema(versionedSchema: SokoneSchemaV1.self)
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = ModelContext(container)
@@ -835,7 +873,7 @@ final class DataIntegrityTests: XCTestCase {
         var input = PriceInput()
         input.mode = .direct
         input.directPrice = price
-        return try PriceRecord(productID: product.id, storeID: storeID, day: day, listPrice: nil, input: input,
+        return try PriceRecord(productID: product.id, storeID: storeID, day: day, input: input,
                                result: PriceCalculator.calculate(input))
     }
 }

@@ -51,6 +51,11 @@ func yenWithCents(_ value: Decimal) -> String {
     return truncateYen(value, scale: 2).formatted(format) + "円"
 }
 
+// 円未満を切り捨てた整数額。Decimal の桁が長くても誤った値にならないよう、先に丸める
+func wholeYen(_ value: Decimal) -> Int {
+    NSDecimalNumber(decimal: truncateYen(value, scale: 0)).intValue
+}
+
 private func truncateYen(_ value: Decimal, scale: Int) -> Decimal {
     var input = value
     var result = Decimal()
@@ -170,38 +175,6 @@ enum PriceCalculationStep: CaseIterable {
     }
 }
 
-// 旧記録とバックアップのデータを読み書きするため、保存用の型は残す
-enum ContentUnit: String, Codable {
-    case grams = "g"
-    case kilograms = "kg"
-    case milliliters = "mL"
-    case liters = "L"
-    case pieces = "個"
-}
-
-struct PriceContent: Codable, Equatable {
-    var amount: String
-    var unit: ContentUnit
-
-    private enum CodingKeys: String, CodingKey { case amount, unit }
-
-    init(amount: String = "", unit: ContentUnit = .grams) {
-        self.amount = amount
-        self.unit = unit
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        // 旧方式の長さとロール数を外し、価格記録自体は読み込めるようにする
-        if try values.decode(String.self, forKey: .unit) == "m" {
-            self.init(unit: .pieces)
-        } else {
-            self.init(amount: try values.decode(String.self, forKey: .amount),
-                      unit: try values.decode(ContentUnit.self, forKey: .unit))
-        }
-    }
-}
-
 struct PriceInput: Codable, Equatable {
     var mode: EntryMode = .automatic
     var quantity = "1"
@@ -215,7 +188,6 @@ struct PriceInput: Codable, Equatable {
     var directAfterPoints = false
     var directRedeemed = ""
     var directEarned = ""
-    var content: PriceContent?
 
     // 基本の値引きは店頭表示の税区分にかかわらず、消費税を足す前に置く
     static func standardAdjustments() -> [Adjustment] {
@@ -329,7 +301,6 @@ struct PriceResult: Codable {
     var earned: Int
     var lines: [PriceLine]
     var taxAmount: Decimal?
-    var content: PriceContent?
 
     var paid: Decimal { total - Decimal(redeemed) }
     var effectiveTotal: Decimal { total - Decimal(earned) }
@@ -454,8 +425,7 @@ enum PriceCalculator {
         guard redeemed <= total else { throw PriceError.message("ポイント払いは税込支払額以下にしてください") }
         return PriceResult(quantity: quantity, total: total,
                            redeemed: NSDecimalNumber(decimal: redeemed).intValue,
-                           earned: NSDecimalNumber(decimal: earned).intValue, lines: lines, taxAmount: taxAmount,
-                           content: input.content)
+                           earned: NSDecimalNumber(decimal: earned).intValue, lines: lines, taxAmount: taxAmount)
     }
 
     private static func optionalYen(_ text: String, title: String) throws -> Int {

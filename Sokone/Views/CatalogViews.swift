@@ -285,7 +285,7 @@ struct CatalogHome: View {
     @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
-    @Query private var records: [PriceRecord]
+    // 価格記録は一覧の集計時だけ読み、記録の保存ごとに画面全体を作り直さない
     @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
     @AppStorage("catalogSortAscending") private var sortAscending = false
     @State private var catalogRows: [ProductRow] = []
@@ -784,7 +784,9 @@ struct CatalogHome: View {
 
     private func purchaseEditor(for product: Product) -> some View {
         // 買い値の記録でも、商品ごとに最後に選んだ店舗と税率を引き継ぐ
-        let history = records.filter { $0.productID == product.id }
+        let productID = product.id
+        let history = (try? context.fetch(FetchDescriptor<PriceRecord>(
+            predicate: #Predicate { $0.productID == productID }))) ?? []
         let priorStore = product.preferredStore(in: stores, history: history)
         let priorRate = product.priceTaxRate == nil
             ? history.filter { !$0.isDirect }.sorted { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }

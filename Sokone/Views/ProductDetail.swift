@@ -200,7 +200,6 @@ struct ProductDetail: View {
                 }
             }
             Section {
-                if let listPrice = product.listPrice { LabeledContent("定価（税抜）", value: yen(listPrice)) }
                 if product.archived { Label("アーカイブ（非表示）", systemImage: "archivebox") }
                 Button("商品を編集", systemImage: "pencil") { editProduct = true }
             } header: {
@@ -376,7 +375,6 @@ private struct RecordSummary: View {
             Text(store).font(.headline).oneLineName()
             Text(RecordDay.label(record.day) + (record.isDirect ? " · 直接入力" : ""))
                 .font(.caption).foregroundStyle(.secondary)
-            if let listPrice = record.listPrice { Text("記録時の定価 \(yen(listPrice))（税抜）").font(.caption).foregroundStyle(.secondary) }
         }
     }
 

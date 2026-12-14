@@ -1,5 +1,6 @@
 // 記録数が上限に達したときの案内と、設定のプラン選択
 
+import Combine
 import StoreKit
 import SwiftData
 import SwiftUI
@@ -132,7 +133,9 @@ struct RecordLimitSheet: View {
 
 struct RecordPlanSettings: View {
     @Environment(RecordPlanStore.self) private var plans
-    @Query private var records: [PriceRecord]
+    @Environment(\.modelContext) private var context
+    // 記録は件数だけを数え、全件を読み込まない
+    @State private var recordCount = 0
     @Query(filter: #Predicate<Product> { !$0.archived }) private var activeProducts: [Product]
     @Query(filter: #Predicate<Store> { !$0.archived }) private var activeStores: [Store]
     @State private var notice: String?
@@ -197,9 +200,9 @@ struct RecordPlanSettings: View {
                     }
                     LabeledContent("記録数") {
                         if plans.plan.recordLimitPerProduct != nil {
-                            Text("\(records.count)件")
+                            Text("\(recordCount)件")
                         } else {
-                            countLabel(records.count, limit: nil)
+                            countLabel(recordCount, limit: nil)
                         }
                     }
                     if let limit = plans.plan.recordLimitPerProduct {
@@ -228,6 +231,10 @@ struct RecordPlanSettings: View {
         }
         .sokoneListBackground()
         .navigationTitle("利用プラン")
+        .onAppear(perform: refreshRecordCount)
+        .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
+            if CatalogChanges.inNotification(notification).contains(.records) { refreshRecordCount() }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $help) { topic in
             HelpTextSheet(text: topic.text)
@@ -294,8 +301,15 @@ struct RecordPlanSettings: View {
         }
     }
 
+    private func refreshRecordCount() {
+        recordCount = (try? context.fetchCount(FetchDescriptor<PriceRecord>())) ?? recordCount
+    }
+
     private func hasProductOverRecordLimit(_ limit: Int) -> Bool {
         // 合計件数ではなく、商品ごとの件数でプラン変更時の案内を判断する
+        // 判定はプランを選んだときだけ行うため、ここで記録を読む
+        // 読めなかった場合は、確認を出す側に倒す
+        guard let records = try? context.fetch(FetchDescriptor<PriceRecord>()) else { return true }
         var counts: [UUID: Int] = [:]
         return records.contains { record in
             counts[record.productID, default: 0] += 1

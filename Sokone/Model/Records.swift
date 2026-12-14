@@ -10,16 +10,8 @@ import SwiftData
 final class Product {
     @Attribute(.unique) var id: UUID
     var name: String
-    // 旧商品やバックアップとの互換性のため、容量の保存欄を残す
-    var capacity: String
-    var unit: String
-    var listPrice: Int?
-    // 以前の買う目安は保存済みデータとの互換性のために保持する
-    var target: Int?
     // 次回の価格入力に使う商品ごとの税率
     var priceTaxRate: Int?
-    // 旧版で保存した内容量の入力設定
-    var priceContentData: Data?
     // 次回の記録で選択済みにする店舗
     var lastSelectedStoreID: UUID?
     // 追加前の商品もそのまま読み込めるよう、タグと並び順は任意項目とする
@@ -27,18 +19,12 @@ final class Product {
     var manualOrder: Int?
     // 商品一覧にも表示する商品ごとのメモ
     var memo: String?
-    // 旧版で保存した閲覧回数はデータ互換性のために残す
-    var viewCount: Int?
     var archived = false
 
-    init(name: String, capacity: String = "", unit: String = "g", listPrice: Int? = nil, target: Int? = nil) {
+    init(name: String) {
         id = UUID()
         // 商品の追加経路にかかわらず、名前の前後の空白・改行を除く
         self.name = clean(name)
-        self.capacity = capacity
-        self.unit = unit
-        self.listPrice = listPrice
-        self.target = target
     }
 
     var tags: [String] {
@@ -115,13 +101,15 @@ final class PriceRecord {
     var productID: UUID
     var storeID: UUID
     var day: Int
-    var listPrice: Int?
     var inputData: Data
     var resultData: Data
     var quantity: Int
     var total: Int
     var effectiveTotal: Int
     var isDirect: Bool
+    // 比較に使う税込合計を1銭単位で持ち、一覧や集計で計算結果のJSONを読まずに済ませる
+    // 追加前の記録では空のため、起動時に保存済みの計算結果から補う
+    var totalCents: Int?
     // 旧記録は購入したか分からないため、購入回数に加えない
     var wasPurchased: Bool?
     // 既存の価格記録にはメモがないため、任意項目として保存する
@@ -152,35 +140,35 @@ final class PriceRecord {
         }
     }
 
-    init(productID: UUID, storeID: UUID, day: Int, listPrice: Int?, input: PriceInput, result: PriceResult) throws {
+    init(productID: UUID, storeID: UUID, day: Int, input: PriceInput, result: PriceResult) throws {
         id = UUID()
         self.productID = productID
         self.storeID = storeID
         self.day = day
-        self.listPrice = listPrice
         inputData = try JSONEncoder().encode(input.selectedInput)
         resultData = try JSONEncoder().encode(result)
         quantity = result.quantity
-        total = NSDecimalNumber(decimal: result.total).intValue
-        effectiveTotal = NSDecimalNumber(decimal: result.effectiveTotal).intValue
+        total = wholeYen(result.total)
+        effectiveTotal = wholeYen(result.effectiveTotal)
+        totalCents = PriceRecord.cents(result.total)
         isDirect = input.mode == .direct
         createdAt = Date()
         calculationVersion = PriceCalculator.currentVersion
     }
 
     /// バックアップから復元する。計算し直さず、保存時の内容をそのまま戻す
-    init(id: UUID, productID: UUID, storeID: UUID, day: Int, listPrice: Int?, inputData: Data, resultData: Data,
+    init(id: UUID, productID: UUID, storeID: UUID, day: Int, inputData: Data, resultData: Data,
          quantity: Int, total: Int, effectiveTotal: Int, isDirect: Bool, wasPurchased: Bool?,
          memo: String? = nil, calculationVersion: Int, createdAt: Date) {
         self.id = id
         self.productID = productID
         self.storeID = storeID
         self.day = day
-        self.listPrice = listPrice
         self.inputData = inputData
         self.resultData = resultData
         self.quantity = quantity
         self.total = total
+        totalCents = PriceRecord.cents(fromResultData: resultData, total: total)
         self.effectiveTotal = effectiveTotal
         self.isDirect = isDirect
         self.wasPurchased = wasPurchased
@@ -196,10 +184,37 @@ final class PriceRecord {
         return value.isEmpty ? nil : value
     }
 
+    // 計算結果の保存と、比較用の金額を常に同時に更新する
+    func setResult(_ result: PriceResult) throws {
+        resultData = try JSONEncoder().encode(result)
+        quantity = result.quantity
+        total = wholeYen(result.total)
+        effectiveTotal = wholeYen(result.effectiveTotal)
+        totalCents = Self.cents(result.total)
+    }
+
+    // 税込合計は円未満2桁までなので、100倍して整数になる場合だけ保存する
+    static func cents(_ total: Decimal) -> Int? {
+        var scaled = total * 100
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        guard rounded == scaled, 0 <= rounded, rounded <= Decimal(Int32.max) else { return nil }
+        return NSDecimalNumber(decimal: rounded).intValue
+    }
+
+    // 初期版の計算結果を読めない記録は、表示と同じく保存済みの整数金額を使う
+    static func cents(fromResultData data: Data, total: Int) -> Int? {
+        let result = try? JSONDecoder().decode(PriceResult.self, from: data)
+        return cents(result?.total ?? Decimal(total))
+    }
+
     var input: PriceInput? { try? JSONDecoder().decode(PriceInput.self, from: inputData) }
     var result: PriceResult? { try? JSONDecoder().decode(PriceResult.self, from: resultData) }
-    // 保存済みの計算結果から端数込みの金額を読み、旧形式の整数額も使えるようにする
-    var taxInclusiveTotal: Decimal { result?.total ?? Decimal(total) }
+    // 比較用の金額を優先し、補完前の記録は保存済みの計算結果から読む
+    var taxInclusiveTotal: Decimal {
+        if let totalCents { return Decimal(totalCents) / 100 }
+        return result?.total ?? Decimal(total)
+    }
     var taxInclusiveUnitPrice: Decimal { taxInclusiveTotal / Decimal(quantity) }
 
     // 旧記録に数量がある場合も、商品1点分の税込価格で比較する
@@ -207,6 +222,32 @@ final class PriceRecord {
 
     // 商品一覧と価格の推移で、買い値に使える購入記録の条件を揃える
     var hasComparablePurchase: Bool { wasPurchased == true && 0 < quantity }
+}
+
+// 保存形式の版。初回リリースの形を V1 とし、以後の変更は新しい版と移行計画で行う
+// 次に保存形式を変えるときは、現在のモデルを V1 の中に写してから V2 を作り、
+// SokoneMigrationPlan（schemas: [V1, V2]）を ModelContainer に渡す
+enum SokoneSchemaV1: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(1, 0, 0) }
+    static var models: [any PersistentModel.Type] {
+        [Product.self, ProductTag.self, Store.self, PriceRecord.self]
+    }
+}
+
+extension ModelContext {
+    // 比較用の金額を持たない記録に、保存済みの計算結果から値を補う
+    @discardableResult
+    func fillMissingTotalCents() throws -> Int {
+        let records = try fetch(FetchDescriptor<PriceRecord>(predicate: #Predicate { $0.totalCents == nil }))
+        var filled = 0
+        for record in records {
+            guard let cents = PriceRecord.cents(fromResultData: record.resultData, total: record.total) else { continue }
+            record.totalCents = cents
+            filled += 1
+        }
+        if hasChanges { try save() }
+        return filled
+    }
 }
 
 // プランごとに商品1件あたりの記録上限と、商品・店舗の登録上限を定める

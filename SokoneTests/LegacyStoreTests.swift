@@ -1,4 +1,4 @@
-// 位置情報保存を追加する前のモデルでDBを作り、現行モデルで開き直す
+// 位置情報保存を追加する前のモデルでDBを作り、現行の版（SokoneSchemaV1）で開き直す
 
 import Foundation
 import SwiftData
@@ -13,12 +13,16 @@ final class LegacyStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("legacy.store")
         let ids = try writeLegacyDatabase(at: url)
-        let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
+        // 旧版の属性を外し比較用の金額を加えた現行の版で、同じDBを開き直す
+        let schema = Schema(versionedSchema: SokoneSchemaV1.self)
         let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = ModelContext(container)
 
         let record = try XCTUnwrap(context.fetch(FetchDescriptor<PriceRecord>()).first)
+        XCTAssertNil(record.totalCents)
+        XCTAssertEqual(try context.fillMissingTotalCents(), 1)
+        XCTAssertEqual(record.totalCents, 121176)
         XCTAssertEqual(record.productID, ids.product)
         XCTAssertEqual(record.storeID, ids.store)
         XCTAssertEqual(record.taxInclusiveTotal, Decimal(string: "1211.76"))
@@ -54,6 +58,7 @@ final class LegacyStoreTests: XCTestCase {
 }
 
 // 保持していた全属性と既定値は、測位機能導入直前のモデル（0118eee）に合わせる
+// 容量・定価・閲覧回数などの旧属性は、現行の版で外したことを確かめるために残す
 private enum Legacy {
     @Model
     final class Product {

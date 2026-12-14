@@ -30,7 +30,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
-    @Query(sort: \Product.name) private var products: [Product]
+    // 対象の商品だけを読み、ほかの商品の変更で画面を作り直さない
+    @Query private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
     @Query private var records: [PriceRecord]
     private let newProduct: Product?
@@ -89,8 +90,10 @@ struct PriceEditor<AdditionalContent: View>: View {
         // 価格比較では対象商品の記録だけを読み、店舗の集計はシートを開くときに行う
         if let productID {
             _records = Query(filter: #Predicate<PriceRecord> { $0.productID == productID })
+            _products = Query(filter: #Predicate<Product> { $0.id == productID })
         } else {
             _records = Query(filter: #Predicate<PriceRecord> { _ in false })
+            _products = Query(filter: #Predicate<Product> { _ in false })
         }
         _storeID = State(initialValue: storeID)
         _date = State(initialValue: date)
@@ -699,23 +702,19 @@ struct PriceEditor<AdditionalContent: View>: View {
                 let savedRecord: PriceRecord
                 if let record {
                     let encodedInput = try JSONEncoder().encode(input.selectedInput)
-                    let encodedResult = try JSONEncoder().encode(result)
                     mutation.preserve(record)
                     // 別の店舗に修正した記録は、以前の店舗選択の根拠から外す
                     if record.storeID != selectedStoreID { record.storeLocationData = nil }
                     record.storeID = selectedStoreID
                     record.day = day
                     record.inputData = encodedInput
-                    record.resultData = encodedResult
-                    record.quantity = result.quantity
-                    record.total = NSDecimalNumber(decimal: result.total).intValue
-                    record.effectiveTotal = NSDecimalNumber(decimal: result.effectiveTotal).intValue
+                    try record.setResult(result)
                     record.isDirect = input.mode == .direct
                     record.calculationVersion = calculationVersion
                     savedRecord = record
                 } else {
                     savedRecord = try PriceRecord(productID: product.id, storeID: selectedStoreID, day: day,
-                                                  listPrice: product.listPrice, input: input, result: result)
+                                                  input: input, result: result)
                     // 同じ商品で入れ替えに同意している場合だけ、上限で古い記録を削除する
                     try context.insertPriceRecord(savedRecord, plan: recordPlans.plan,
                                                   canReplaceOldest: recordPlans.canReplaceOldest(for: product.id))

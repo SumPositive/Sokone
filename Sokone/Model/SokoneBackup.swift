@@ -21,17 +21,11 @@ struct SokoneBackup: Codable, Sendable {
     struct ProductBackup: Codable, Sendable {
         var id: UUID
         var name: String
-        var capacity: String
-        var unit: String
-        var listPrice: Int?
-        var target: Int?
         var priceTaxRate: Int?
-        var priceContentData: Data?
         var lastSelectedStoreID: UUID?
         var tagNames: String?
         var manualOrder: Int?
         var memo: String?
-        var viewCount: Int?
         var archived: Bool
     }
 
@@ -54,7 +48,6 @@ struct SokoneBackup: Codable, Sendable {
         var productID: UUID
         var storeID: UUID
         var day: Int
-        var listPrice: Int?
         var inputData: Data
         var resultData: Data
         var quantity: Int
@@ -83,25 +76,18 @@ struct SokoneBackup: Codable, Sendable {
 
 extension SokoneBackup.ProductBackup {
     init(_ p: Product) {
-        self.init(id: p.id, name: p.name, capacity: p.capacity, unit: p.unit, listPrice: p.listPrice, target: p.target,
-                  priceTaxRate: p.priceTaxRate, priceContentData: p.priceContentData,
+        self.init(id: p.id, name: p.name, priceTaxRate: p.priceTaxRate,
                   lastSelectedStoreID: p.lastSelectedStoreID, tagNames: p.tagNames, manualOrder: p.manualOrder,
-                  memo: p.memo, viewCount: p.viewCount, archived: p.archived)
+                  memo: p.memo, archived: p.archived)
     }
 
     func apply(to p: Product) {
         p.name = name
-        p.capacity = capacity
-        p.unit = unit
-        p.listPrice = listPrice
-        p.target = target
         p.priceTaxRate = priceTaxRate
-        p.priceContentData = priceContentData
         p.lastSelectedStoreID = lastSelectedStoreID
         p.tagNames = tagNames
         p.manualOrder = manualOrder
         p.memo = memo
-        p.viewCount = viewCount
         p.archived = archived
     }
 }
@@ -124,7 +110,7 @@ extension SokoneBackup.StoreBackup {
 extension SokoneBackup.RecordBackup {
     init(_ r: PriceRecord) {
         let photos = r.photoReferences
-        self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day, listPrice: r.listPrice,
+        self.init(id: r.id, productID: r.productID, storeID: r.storeID, day: r.day,
                   inputData: r.inputData, resultData: r.resultData, quantity: r.quantity, total: r.total,
                   effectiveTotal: r.effectiveTotal, isDirect: r.isDirect, wasPurchased: r.wasPurchased,
                   memo: r.memo, photo: photos.first, additionalPhotos: 1 < photos.count ? Array(photos.dropFirst()) : nil,
@@ -132,7 +118,7 @@ extension SokoneBackup.RecordBackup {
     }
 
     func makeRecord() -> PriceRecord {
-        let record = PriceRecord(id: id, productID: productID, storeID: storeID, day: day, listPrice: listPrice,
+        let record = PriceRecord(id: id, productID: productID, storeID: storeID, day: day,
                                  inputData: inputData, resultData: resultData, quantity: quantity, total: total,
                                  effectiveTotal: effectiveTotal, isDirect: isDirect, wasPurchased: wasPurchased,
                                  memo: memo, calculationVersion: calculationVersion, createdAt: createdAt)
@@ -146,11 +132,11 @@ extension SokoneBackup.RecordBackup {
         r.productID = productID
         r.storeID = storeID
         r.day = day
-        r.listPrice = listPrice
         r.inputData = inputData
         r.resultData = resultData
         r.quantity = quantity
         r.total = total
+        r.totalCents = PriceRecord.cents(fromResultData: resultData, total: total)
         r.effectiveTotal = effectiveTotal
         r.isDirect = isDirect
         r.wasPurchased = wasPurchased

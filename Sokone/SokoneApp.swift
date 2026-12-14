@@ -21,8 +21,16 @@ struct SokoneApp: App {
 
     // アカウントや同期を使わず端末に保存する
     private let storage: Result<ModelContainer, Error> = Result {
-        // タグ名を商品への割り当てと別に保存する
-        let schema = Schema([Product.self, ProductTag.self, Store.self, PriceRecord.self])
+        let container = try makeContainer()
+        // 比較用の金額を追加する前の記録に、一度だけ値を補う（補完済みなら対象は0件）
+        try? container.mainContext.fillMissingTotalCents()
+        return container
+    }
+
+    @MainActor
+    private static func makeContainer() throws -> ModelContainer {
+        // 保存形式の版を明示し、将来の移行計画で現在の形を識別できるようにする
+        let schema = Schema(versionedSchema: SokoneSchemaV1.self)
         #if DEBUG
         if isTakingScreenshots {
             return try screenshotContainer(for: schema)
@@ -129,7 +137,7 @@ private func screenshotContainer(for schema: Schema) throws -> ModelContainer {
         for (offset, price) in sample.prices.reversed().enumerated() {
             let input = PriceInput(mode: .direct, directPrice: String(price))
             let record = try PriceRecord(productID: product.id, storeID: markets[offset % markets.count].id,
-                                         day: RecordDay.offset(today, by: -(offset * 4)), listPrice: nil,
+                                         day: RecordDay.offset(today, by: -(offset * 4)),
                                          input: input, result: PriceCalculator.calculate(input))
             record.wasPurchased = offset % 3 != 2
             context.insert(record)
