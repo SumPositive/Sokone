@@ -10,11 +10,13 @@
 		29BAE1C9E7B31E1BCE68A5EB /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = 4D96EC3C024F6E60331BAD6E /* GoogleMobileAds */; };
 		2AA285BB6DD3158B24E232F6 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 84384C7774F5FF5E51ED75AE /* Localizable.xcstrings */; };
 		2CC765DE46FB0D688841FAC3 /* AZFlowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */; };
+		B79F10A4C2F74B11ACD0EA03 /* ProductBarcodeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B79F10A4C2F74B11ACD0EA04 /* ProductBarcodeScanner.swift */; };
 		2E40C0B5861E431FB019A5F1 /* CatalogPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33E41F81936247B6A11CDD75 /* CatalogPicker.swift */; };
 		376DC69B5D2CD7C8BFE712C2 /* SokoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB893B6C849D58FD88DDA4AB /* SokoneApp.swift */; };
 		3BC8CABF4BE914831A9DE360 /* PriceKeypadSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B5A52E7D27BD22654D86329 /* PriceKeypadSheet.swift */; };
 		446CAA58F14765BA20E65A49 /* LegacyStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C94EBC10182574C0D0249E /* LegacyStoreTests.swift */; };
 		53550C3EECFADCFF0F00AC35 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 877C90E4D616D2F9DE01E1BD /* PrivacyInfo.xcprivacy */; };
+		B79F10A4C2F74B11ACD0EA01 /* ProductBarcodeLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B79F10A4C2F74B11ACD0EA02 /* ProductBarcodeLookup.swift */; };
 		6338481D1AED7E6186B122BB /* Records.swift in Sources */ = {isa = PBXBuildFile; fileRef = 344B578787EF370A0D4AC784 /* Records.swift */; };
 		67855D69AC714AA3B227C110 /* StoreLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67855D69AC714AA3B227C111 /* StoreLocation.swift */; };
 		7799DA8860423693CCFDA4C7 /* EntryControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3585CA0AE07F91C4C00A54B6 /* EntryControls.swift */; };
@@ -60,7 +62,9 @@
 		0C19DEEFF151714906A9A3B3 /* HomeAdBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAdBanner.swift; sourceTree = "<group>"; };
 		19736316364A9855CC36145A /* RecordPlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordPlanViews.swift; sourceTree = "<group>"; };
 		33171A9E6B53E70CD0E2EA2B /* SokoneUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneUITests.swift; sourceTree = "<group>"; };
+		B79F10A4C2F74B11ACD0EA04 /* ProductBarcodeScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductBarcodeScanner.swift; sourceTree = "<group>"; };
 		33E41F81936247B6A11CDD75 /* CatalogPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogPicker.swift; sourceTree = "<group>"; };
+		B79F10A4C2F74B11ACD0EA02 /* ProductBarcodeLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductBarcodeLookup.swift; sourceTree = "<group>"; };
 		344B578787EF370A0D4AC784 /* Records.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Records.swift; sourceTree = "<group>"; };
 		3585CA0AE07F91C4C00A54B6 /* EntryControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryControls.swift; sourceTree = "<group>"; };
 		3B5A52E7D27BD22654D86329 /* PriceKeypadSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceKeypadSheet.swift; sourceTree = "<group>"; };
@@ -149,6 +153,7 @@
 			isa = PBXGroup;
 			children = (
 				8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */,
+				B79F10A4C2F74B11ACD0EA04 /* ProductBarcodeScanner.swift */,
 				33E41F81936247B6A11CDD75 /* CatalogPicker.swift */,
 				3585CA0AE07F91C4C00A54B6 /* EntryControls.swift */,
 				9A918681D60A4471B6190E31 /* RecordPhotoRow.swift */,
@@ -203,6 +208,7 @@
 			isa = PBXGroup;
 			children = (
 				E1E80D12927E94AD88534C35 /* Pricing.swift */,
+				B79F10A4C2F74B11ACD0EA02 /* ProductBarcodeLookup.swift */,
 				344B578787EF370A0D4AC784 /* Records.swift */,
 				5D8809E4F18AFC275CBAE0FB /* RecordPlanStore.swift */,
 				A0B215AD56249947CBA82FFB /* AutomaticBackup.swift */,
@@ -354,6 +360,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				2CC765DE46FB0D688841FAC3 /* AZFlowLayout.swift in Sources */,
+				B79F10A4C2F74B11ACD0EA03 /* ProductBarcodeScanner.swift in Sources */,
 				2E40C0B5861E431FB019A5F1 /* CatalogPicker.swift in Sources */,
 				ED3ADB5A9FFC1904C53D0AC7 /* CatalogViews.swift in Sources */,
 				9CB910C63B336C862BF78F9D /* RecordPlanViews.swift in Sources */,
@@ -365,6 +372,7 @@
 				3BC8CABF4BE914831A9DE360 /* PriceKeypadSheet.swift in Sources */,
 				E8598ACF87FAEBC720D986F0 /* Pricing.swift in Sources */,
 				F45E57366028BCD964C33ACB /* ProductDetail.swift in Sources */,
+				B79F10A4C2F74B11ACD0EA01 /* ProductBarcodeLookup.swift in Sources */,
 				6338481D1AED7E6186B122BB /* Records.swift in Sources */,
 				EF93D8C7D77188885E4ED655 /* RecordPlanStore.swift in Sources */,
 				A0B215AD56249947CBA82FFA /* AutomaticBackup.swift in Sources */,

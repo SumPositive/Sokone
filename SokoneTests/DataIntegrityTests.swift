@@ -8,6 +8,31 @@ import XCTest
 final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
 
+    func testBarcodeLookupPrefersJapaneseNameAndFallsBackToProductName() throws {
+        // 日本語名を優先し、未登録なら元の商品名を使う
+        let barcode = try XCTUnwrap(ProductBarcode("4901234567894"))
+        let japanese = Data(#"{"product":{"code":"04901234567894","product_name_ja":" 青空天然水  2L ","product_name":"Spring Water"}}"#.utf8)
+        let fallback = Data(#"{"product":{"code":"4901234567894","product_name_ja":" ","product_name":"Spring Water"}}"#.utf8)
+
+        XCTAssertEqual(try ProductBarcodeLookup.name(in: japanese, matching: barcode), "青空天然水 2L")
+        XCTAssertEqual(try ProductBarcodeLookup.name(in: fallback, matching: barcode), "Spring Water")
+    }
+
+    func testBarcodeLookupChecksDigitsAndDiscardsMissingOrMismatchedProducts() throws {
+        // 全角のJANコードを照合し、未登録や別のコードでは商品名を返さない
+        let barcode = try XCTUnwrap(ProductBarcode("４９０１２３４５６７８９４"))
+        XCTAssertEqual(barcode.gtin14, "04901234567894")
+        XCTAssertNil(ProductBarcode("4901234567895"))
+        XCTAssertNotNil(ProductBarcode("12345670"))
+
+        let mismatch = Data(#"{"product":{"code":"12345670","product_name":"別の商品"}}"#.utf8)
+        let missing = Data(#"{"status":"failure"}"#.utf8)
+        let unnamed = Data(#"{"product":{"code":"4901234567894","product_name":" "}}"#.utf8)
+        XCTAssertNil(try ProductBarcodeLookup.name(in: mismatch, matching: barcode))
+        XCTAssertNil(try ProductBarcodeLookup.name(in: missing, matching: barcode))
+        XCTAssertNil(try ProductBarcodeLookup.name(in: unnamed, matching: barcode))
+    }
+
     @MainActor
     func testStarterCatalogKeepsOneSetOfLinkedSamples() throws {
         let context = try makeContext()

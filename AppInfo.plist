@@ -27,7 +27,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>記録に添付する値札や商品の写真を撮るためにカメラを使います。</string>
+	<string>商品のバーコードの読み取りや、記録に添付する写真の撮影にカメラを使います。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>近くの店舗を選ぶために位置情報を使い、記録を保存した場所を端末内に保存します。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

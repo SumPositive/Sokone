@@ -521,7 +521,7 @@ struct CatalogHome: View {
         return VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 4) {
                 CatalogSearchBar(text: $search, focused: $searchFocused,
-                                 searchLabel: "商品を探して無ければ追加", addLabel: "商品を追加",
+                                 searchLabel: "商品を探して無ければ追加", addLabel: "商品追加",
                                  onAdd: addProduct)
                 sortControls
             }
@@ -815,6 +815,9 @@ func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -> Void) 
 
 struct ProductEditor: View {
     @Environment(\.colorScheme) private var colorScheme
+    // 楽天での商品名取得を再開するまで、バーコード検索を非表示にする
+    private static let barcodeLookupEnabled = false
+    private static let nameLimit = 16
     private static let memoLimit = 200
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
@@ -830,11 +833,14 @@ struct ProductEditor: View {
     private let onSave: (Product) -> Void
     @State private var name: String
     @State private var memo: String
+    @State private var memoInputLimit: Int
     @State private var tags: [String]
     @State private var newTagNames: [String] = []
     @State private var availableTagNames: [String] = []
     @State private var initialTags: [String]
     @State private var tagSearch = ""
+    @State private var showingBarcodeScanner = false
+    @State private var usedOpenFoodFactsLookup = false
     @FocusState private var nameFocused: Bool
     @FocusState private var tagSearchFocused: Bool
     @State private var showingTagAddition = false
@@ -856,7 +862,10 @@ struct ProductEditor: View {
         self.onDelete = onDelete
         self.onSave = onSave
         _name = State(initialValue: product?.name ?? name)
-        _memo = State(initialValue: product?.memo ?? "")
+        let initialMemo = product?.memo ?? ""
+        _memo = State(initialValue: initialMemo)
+        // 全文を追記して保存したメモも、再編集時に欠けないようにする
+        _memoInputLimit = State(initialValue: max(Self.memoLimit, initialMemo.count))
         _tags = State(initialValue: product?.tags ?? initialTags)
         _initialTags = State(initialValue: initialTags)
         _archived = State(initialValue: product?.archived ?? false)
@@ -872,8 +881,8 @@ struct ProductEditor: View {
     }
 
     private var memoToSave: String {
-        // 200文字に収めてから前後の空白・改行を除き、途中の改行は残す
-        clean(String(memo.prefix(Self.memoLimit)))
+        // 入力欄と同じ上限を使い、前後の空白だけを除く
+        clean(String(memo.prefix(memoInputLimit)))
     }
 
     private var hasDuplicateName: Bool {
@@ -884,7 +893,7 @@ struct ProductEditor: View {
     }
 
     private var canSave: Bool {
-        (1...16).contains(clean(name).count) && !hasDuplicateName
+        (1...Self.nameLimit).contains(clean(name).count) && !hasDuplicateName
     }
 
     var body: some View {
@@ -904,6 +913,9 @@ struct ProductEditor: View {
         }
         .onAppear(perform: refreshTagChoices)
         .onChange(of: newTagNames) { refreshTagChoices() }
+        .sheet(isPresented: $showingBarcodeScanner) {
+            ProductBarcodeScanner(onFound: applyBarcodeName)
+        }
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             if !CatalogChanges.inNotification(notification).intersection([.products, .tags]).isEmpty { refreshTagChoices() }
         }
@@ -965,13 +977,32 @@ struct ProductEditor: View {
                         .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
                     if hasDuplicateName {
                         Text("既に登録されています").font(.caption).foregroundStyle(.red)
-                    } else if 16 < clean(name).count {
+                    } else if Self.nameLimit < clean(name).count {
                         Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
                     }
-                    MemoField(text: $memo, limit: Self.memoLimit)
+                    MemoField(text: $memo, limit: memoInputLimit)
                 }
             } header: {
-                panelHeading("商品")
+                HStack {
+                    panelHeading("商品")
+                    Spacer()
+                    if Self.barcodeLookupEnabled, product == nil {
+                        Button {
+                            nameFocused = false
+                            tagSearchFocused = false
+                            showingBarcodeScanner = true
+                        } label: {
+                            Label("バーコード読み取り", systemImage: "barcode.viewfinder")
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.footnote)
+                    }
+                }
+            } footer: {
+                // 自動入力した名称の出典を表示する
+                if usedOpenFoodFactsLookup, let url = URL(string: "https://world.openfoodfacts.org/") {
+                    Link("商品名の出典：Open Food Facts", destination: url)
+                }
             }
             tagSection
             if product != nil {
@@ -1025,7 +1056,7 @@ struct ProductEditor: View {
                            limit: $registrationLimit, forUnarchiving: product != nil)
         .sokoneListBackground()
         // 登録済みの商品を開いたときだけタイトルに編集アイコンを付ける
-        .modifier(EditorNavigation(title: product == nil ? "商品を追加" : "商品編集",
+        .modifier(EditorNavigation(title: product == nil ? "商品追加" : "商品編集",
                                    titleIcon: product == nil ? nil : "square.and.pencil",
                                    hasChanges: hasChanges, showsCloseButton: !isPushed,
                                    canSave: canSave,
@@ -1115,6 +1146,20 @@ struct ProductEditor: View {
         } catch {
             self.error = "商品を削除できませんでした"
         }
+    }
+
+    private func applyBarcodeName(_ productName: String) {
+        name = clean(String(productName.prefix(Self.nameLimit)))
+        usedOpenFoodFactsLookup = true
+
+        // 収まらない名前は既存のメモの下に追記し、同じ名称は重ねない
+        guard Self.nameLimit < productName.count,
+              !memo.split(whereSeparator: \.isNewline).contains(where: { $0 == productName }) else { return }
+        let updatedMemo = memo.isEmpty ? productName : memo + "\n" + productName
+
+        // 自動入力で上限を超える場合も、メモと商品名の全文を残す
+        memoInputLimit = max(memoInputLimit, updatedMemo.count)
+        memo = updatedMemo
     }
 
     private func save() {

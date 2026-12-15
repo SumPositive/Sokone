@@ -37,3 +37,7 @@
 - 撮影と画像の合成手順は [スクリーンショットガイド](fastlane/README_screenshots.md)、日本語の掲載文は [fastlaneのメタデータ](fastlane/metadata/ja)
 - 課金審査用の画像は [プレミアムの購入画面](fastlane/review/ja/Sokone-Plus-IAP-Review.png)
 - 保存上限、価格計算、バックアップの仕様は [設計書](DESIGN.md)
+
+### バーコードの商品名検索
+
+商品追加のバーコード読み取りと商品名検索は保留中です。商品は名前を手入力して登録できます。楽天ウェブサービスでJANコード検索を利用できるようになった時点で再開します。
