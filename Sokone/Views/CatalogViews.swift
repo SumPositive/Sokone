@@ -2236,8 +2236,13 @@ private struct BackupImportRow: View {
 
 /// 取扱説明をアプリ内の Safari で開く。ページが見つからないときは知らせる
 private struct GuideRow: View {
+    private struct GuideRequest: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var guideURL: URL?
+    @State private var guideRequest: GuideRequest?
     @State private var isChecking = false
     @State private var showsUnavailable = false
 
@@ -2246,11 +2251,10 @@ private struct GuideRow: View {
             SettingsRowLabel(title: "取扱説明", systemImage: "book", busy: isChecking)
         }
         .disabled(isChecking)
-        .sheet(isPresented: Binding(get: { guideURL != nil }, set: { if !$0 { guideURL = nil } })) {
-            if let guideURL {
-                SafariView(url: guideURL).ignoresSafeArea()
-                    .opaqueSheetBackground(.systemBackground)
-            }
+        .sheet(item: $guideRequest) { request in
+            // 確認済みのURLを表示要求と一緒に渡し、初回もページを開く
+            SafariView(url: request.url).ignoresSafeArea()
+                .opaqueSheetBackground(.systemBackground)
         }
         .alert("取扱説明を開けませんでした", isPresented: $showsUnavailable) {
             Button("OK", role: .cancel) {}
@@ -2283,7 +2287,7 @@ private struct GuideRow: View {
         } catch {
             available = false
         }
-        if available { guideURL = url } else { showsUnavailable = true }
+        if available { guideRequest = GuideRequest(url: url) } else { showsUnavailable = true }
     }
 }
 

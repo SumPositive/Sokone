@@ -576,7 +576,7 @@ struct PurchasePriceHistory: View {
                 Button(action: onEditProduct) {
                     HStack(spacing: 8) {
                         ProductSummary(name: product.name, memo: product.memo)
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(Color(uiColor: .label))
                         HStack(spacing: 6) {
                             Image(systemName: "square.and.pencil")
                                 .font(.footnote)
@@ -588,8 +588,11 @@ struct PurchasePriceHistory: View {
                         .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .accessibilityHidden(true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
+                // 商品名にボタンのアクセント色を適用せず、編集アイコンだけを青色にする
+                .buttonStyle(.plain)
                 .accessibilityLabel("商品を編集")
                 .accessibilityValue(Text(verbatim: [product.name, product.memo].compactMap { $0 }.joined(separator: "、")))
                 if !product.archived {

@@ -203,6 +203,7 @@ private func screenshotContainer(for schema: Schema) throws -> ModelContainer {
         ("🥟冷凍餃子", "12個入り", ["食品", "冷凍"], [298, 278, 248])
     ]
     let today = RecordDay.key(.now)
+    let testsSavedPrice = ProcessInfo.processInfo.arguments.contains("-SOKONE_TEST_SAVED_PRICE")
     for (index, sample) in samples.enumerated() {
         let product = Product(name: sample.name)
         product.memo = sample.memo
@@ -211,7 +212,10 @@ private func screenshotContainer(for schema: Schema) throws -> ModelContainer {
         context.insert(product)
 
         for (offset, price) in sample.prices.reversed().enumerated() {
-            let input = PriceInput(mode: .direct, directPrice: String(price))
+            // 初回の価格シートを検証するときだけ、最新の記録に税込の表示価格を用意する
+            let input = testsSavedPrice && index == 0 && offset == 0
+                ? PriceInput(price: "1234", tax: .including)
+                : PriceInput(mode: .direct, directPrice: String(price))
             let record = try PriceRecord(productID: product.id, storeID: markets[offset % markets.count].id,
                                          day: RecordDay.offset(today, by: -(offset * 4)),
                                          input: input, result: PriceCalculator.calculate(input))

@@ -3,6 +3,7 @@
 //  Packlin のタグ欄と同じ配置で検索、追加、編集を扱う
 //
 
+import Combine
 import SwiftUI
 
 // Packlin と同じ表記ゆれを吸収して、候補の部分一致に使う
@@ -56,7 +57,8 @@ struct CatalogPicker<Editor: View>: View {
     }
 
     let title: String
-    let choices: [CatalogChoice]
+    @State private var choices: [CatalogChoice]
+    private let reloadChoices: () -> [CatalogChoice]?
     private let fixedChoice: CatalogChoice?
     var selected: UUID?
     private let selectionNote: LocalizedStringKey?
@@ -66,6 +68,7 @@ struct CatalogPicker<Editor: View>: View {
     let editor: (CatalogEditRequest) -> Editor
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var capsuleHeight: CGFloat = 32
     @State private var search = ""
@@ -75,14 +78,16 @@ struct CatalogPicker<Editor: View>: View {
     @State private var sheetHeight = CatalogSheetHeight()
     private let addIconName = "plus.circle.fill"
 
-    init(title: String, choices: [CatalogChoice], fixedChoice: CatalogChoice? = nil,
+    init(title: String, choices: [CatalogChoice], reloadChoices: @escaping () -> [CatalogChoice]?,
+         fixedChoice: CatalogChoice? = nil,
          selected: UUID? = nil, selectionNote: LocalizedStringKey? = nil,
          helpText: LocalizedStringKey? = nil,
          onSelect: @escaping (UUID) -> Void,
          checkAddition: @escaping () throws -> Void,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
         self.title = title
-        self.choices = choices
+        _choices = State(initialValue: choices)
+        self.reloadChoices = reloadChoices
         self.fixedChoice = fixedChoice
         self.selected = selected
         self.selectionNote = selectionNote
@@ -111,6 +116,12 @@ struct CatalogPicker<Editor: View>: View {
         .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
         .presentationDragIndicator(.visible)
         .presentationContentInteraction(.scrolls)
+        .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
+            // 店舗や記録の保存があれば、シート内の遷移を保ったまま候補を更新する
+            guard !CatalogChanges.inNotification(notification).intersection([.stores, .records]).isEmpty,
+                  let updated = reloadChoices() else { return }
+            choices = updated
+        }
         .onChange(of: path.isEmpty) { _, atRoot in
             guard atRoot else { return }
             sheetHeight.returnToList(refit: !searchFocused)

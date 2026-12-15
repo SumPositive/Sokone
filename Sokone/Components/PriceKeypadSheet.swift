@@ -12,6 +12,12 @@ private final class PriceKeypadSession {
 }
 
 struct PriceKeypadField: View {
+    private struct KeypadRequest: Identifiable {
+        let id = UUID()
+        let input: PriceInput
+        let calculationVersion: Int
+    }
+
     @Binding var input: PriceInput
     @Binding var calculationVersion: Int
     let paymentTotal: Decimal?
@@ -24,7 +30,7 @@ struct PriceKeypadField: View {
     let onConfirm: () -> Void
     @AppStorage("priceKeypadTaxBasis") private var preferredTaxBasis: TaxBasis = .excluding
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showing = false
+    @State private var keypadRequest: KeypadRequest?
     @State private var checkedInitialPresentation = false
     @State private var keypadDetent: PresentationDetent = .custom(PriceKeypadLayout.self)
     @State private var sheetSession = PriceKeypadSession()
@@ -65,8 +71,8 @@ struct PriceKeypadField: View {
                 .accessibilityHidden(true)
             }
         }
-        .sheet(isPresented: $showing, onDismiss: applySheetInput) {
-            PriceKeypadSheet(input: initialSheetInput, calculationVersion: calculationVersion, title: sheetTitle) { draft in
+        .sheet(item: $keypadRequest, onDismiss: applySheetInput) { request in
+            PriceKeypadSheet(input: request.input, calculationVersion: request.calculationVersion, title: sheetTitle) { draft in
                 sheetSession.confirmedInput = draft
             }
             .presentationDetents(opensExpanded ? [.large] : [.custom(PriceKeypadLayout.self), .large],
@@ -77,13 +83,16 @@ struct PriceKeypadField: View {
     }
 
     private func openSheet() {
+        guard keypadRequest == nil else { return }
         // 自動表示とタップで同じ初期の高さを使う
         onOpen()
         checkedInitialPresentation = true
         keypadDetent = opensExpanded ? .large : .custom(PriceKeypadLayout.self)
-        sheetSession.initialTax = initialSheetInput.tax
+        // 初期の価格と税区分を確定してから、シートを開く
+        let draft = initialSheetInput
+        sheetSession.initialTax = draft.tax
         sheetSession.confirmedInput = nil
-        showing = true
+        keypadRequest = KeypadRequest(input: draft, calculationVersion: calculationVersion)
     }
 
     private func applySheetInput() {

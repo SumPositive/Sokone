@@ -3,7 +3,6 @@
 //  仮入力と保存済み記録の編集で同じ価格計算を使う
 //
 
-import Combine
 import SwiftData
 import SwiftUI
 import UIKit
@@ -22,6 +21,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         let draft: PriceHistoryChart.Comparison
         let history: PriceHistorySnapshot
         let reference: PriceTrendReference
+    }
+
+    private struct StorePickerRequest: Identifiable {
+        let id = UUID()
+        let choices: [CatalogChoice]
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -46,8 +50,7 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var storeID: UUID
     @State private var date: Date
     @State private var showingCalendar = false
-    @State private var showingStorePicker = false
-    @State private var storeChoices: [CatalogChoice] = []
+    @State private var storePickerRequest: StorePickerRequest?
     @State private var selectedChartDays: [Int] = []
     @State private var input: PriceInput
     @State private var error: String?
@@ -318,12 +321,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             .onChange(of: comparison?.draft.day) { selectedChartDays = [] }
             .scrollDismissesKeyboard(.interactively)
         }
-        .sheet(isPresented: $showingStorePicker) { storePickerSheet }
-        .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
-            if showingStorePicker, !CatalogChanges.inNotification(notification).intersection([.stores, .records]).isEmpty {
-                refreshStoreChoices()
-            }
-        }
+        .sheet(item: $storePickerRequest) { request in storePickerSheet(choices: request.choices) }
         .sensoryFeedback(.success, trigger: celebration)
         .confirmationDialog("この記録を削除しますか？", isPresented: $confirmingRecordDeletion,
                             titleVisibility: .visible) {
@@ -405,8 +403,8 @@ struct PriceEditor<AdditionalContent: View>: View {
         let storeName = store?.name ?? Store.unknownName
         // 店舗名を右端に揃え、行全体で店舗選択シートを開けるようにする
         return Button {
-            refreshStoreChoices()
-            showingStorePicker = true
+            // 候補の集計結果をシートの表示要求に含め、初回から一覧に渡す
+            storePickerRequest = StorePickerRequest(choices: loadStoreChoices() ?? [])
         } label: {
             HStack(spacing: 5) {
                 Text("店舗").fixedSize(horizontal: true, vertical: false)
@@ -423,9 +421,9 @@ struct PriceEditor<AdditionalContent: View>: View {
         .accessibilityValue(storeName)
     }
 
-    private var storePickerSheet: some View {
+    private func storePickerSheet(choices: [CatalogChoice]) -> some View {
         let selected = store?.id ?? Store.unknownID
-        return CatalogPicker(title: "店舗", choices: storeChoices, fixedChoice: Store.unknownChoice,
+        return CatalogPicker(title: "店舗", choices: choices, reloadChoices: loadStoreChoices, fixedChoice: Store.unknownChoice,
                              selected: selected, selectionNote: suggestedStoreID == selected ? "場所から選択" : nil,
                              helpText: storeHelpText, onSelect: selectStore, checkAddition: {
             try CatalogRegistrationKind.store.requireSlot(in: context, plan: recordPlans.plan)
@@ -434,11 +432,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    private func refreshStoreChoices() {
+    private func loadStoreChoices() -> [CatalogChoice]? {
         // シートを開くときと保存時にだけ集計し、検索中はこの順序を使う
         guard let stores = try? context.fetch(FetchDescriptor<Store>()),
-              let records = try? context.fetch(FetchDescriptor<PriceRecord>()) else { return }
-        storeChoices = Store.choicesByReferenceCount(stores, records: records, prioritizeProductCount: true)
+              let records = try? context.fetch(FetchDescriptor<PriceRecord>()) else { return nil }
+        return Store.choicesByReferenceCount(stores, records: records, prioritizeProductCount: true)
     }
 
     // 店舗の探し方と新規記録での初期選択を同じヘルプにまとめる
@@ -602,7 +600,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         if id != storeID { preserveSuggestedStorePricing = false }
         applyStore(id, item: item, canUpdateInput: true)
         // 選んだ店舗名をフォームに反映してシートを閉じる
-        showingStorePicker = false
+        storePickerRequest = nil
     }
 
     private func suggestStoreByLocation() async {

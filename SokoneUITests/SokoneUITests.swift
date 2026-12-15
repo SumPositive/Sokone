@@ -2,6 +2,43 @@ import XCTest
 
 final class SokoneUITests: XCTestCase {
     @MainActor
+    func testFirstPriceSheetShowsSavedAmountAndTaxBasis() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        // 未入力時の既定値と保存済みの税区分を変え、取り違えを検出する
+        app.launchArguments += ["-SOKONE_SCREENSHOTS", "-SOKONE_TEST_SAVED_PRICE", "-AppleLocale", "ja_JP",
+                                "-recordPlan.debugPreview", "plus", "-priceKeypadTaxBasis", "税抜"]
+        app.launch()
+
+        let coffee = app.buttons["☕️コーヒー粉の価格の推移"]
+        XCTAssertTrue(coffee.waitForExistence(timeout: 15))
+        coffee.tap()
+        XCTAssertTrue(app.navigationBars["価格の推移"].waitForExistence(timeout: 10))
+
+        let savedRecord = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                           "1,234円", "みどりスーパー")).firstMatch
+        for _ in 0..<3 where !savedRecord.isHittable { app.swipeUp() }
+        XCTAssertTrue(savedRecord.isHittable)
+        savedRecord.tap()
+
+        let priceField = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "この日の価格")).firstMatch
+        XCTAssertTrue(priceField.waitForExistence(timeout: 10))
+        priceField.tap()
+
+        // シートを閉じたり入力を変更したりせず、最初に表示した金額と税区分を確認する
+        let amount = app.buttons["表示価格"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 10))
+        XCTAssertEqual(amount.value as? String, "1,234円")
+        let taxOptions = app.segmentedControls.firstMatch
+        XCTAssertTrue(taxOptions.waitForExistence(timeout: 5))
+        let included = taxOptions.buttons["税込"]
+        let excluded = taxOptions.buttons["税抜"]
+        XCTAssertTrue(included.exists && excluded.exists)
+        XCTAssertTrue(included.isSelected)
+        XCTAssertFalse(excluded.isSelected)
+    }
+
+    @MainActor
     func testTakeScreenshots() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -41,5 +78,9 @@ final class SokoneUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@ AND value == %@", "今日の価格", "608円")).firstMatch
         XCTAssertTrue(comparisonLine.exists)
         snapshot("03NewRecordBuyTime")
+
+        // 店舗シートは開き直さなくても、初回から登録済みの候補を表示する
+        app.buttons["店舗"].tap()
+        XCTAssertTrue(app.buttons["みどりスーパー"].waitForExistence(timeout: 5))
     }
 }
