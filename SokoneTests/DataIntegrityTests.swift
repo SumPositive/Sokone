@@ -9,6 +9,32 @@ final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
 
     @MainActor
+    func testStarterCatalogKeepsOneSetOfLinkedSamples() throws {
+        let context = try makeContext()
+        let today = 20261215
+        // 初期登録を再実行しても重複せず、店舗メモもバックアップに含まれる
+        try SokoneApp.installStarterCatalog(in: context, on: RecordDay.date(today))
+        try SokoneApp.installStarterCatalog(in: context, on: RecordDay.date(today))
+        let backup = try SokoneBackup.snapshot(in: context)
+        XCTAssertEqual(backup.products.map(\.name), ["💦天然水 2L 6本"])
+        XCTAssertEqual(Set(backup.tags.map(\.name)), ["お気に入り", "飲み物", "常備品", "食品", "日用品", "冷凍", "菓子"])
+        XCTAssertEqual(Set(backup.stores.map(\.name)), ["スーパーA", "コンビニA"])
+        let product = try XCTUnwrap(backup.products.first)
+        let market = try XCTUnwrap(backup.stores.first { $0.name == "スーパーA" })
+        XCTAssertFalse(try XCTUnwrap(product.memo).isEmpty)
+        XCTAssertTrue(backup.stores.allSatisfy { $0.memo == product.memo })
+        XCTAssertEqual(backup.records.map(\.day).sorted(), [20261015, 20261124, 20261214])
+        XCTAssertTrue(backup.records.allSatisfy { $0.productID == product.id && $0.storeID == market.id && $0.wasPurchased == true })
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Product>()).first?.tags, ["飲み物", "常備品"])
+
+        let restored = try makeContext()
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .free)
+        let stores = try restored.fetch(FetchDescriptor<Store>())
+        XCTAssertEqual(stores.count, 2)
+        XCTAssertTrue(stores.allSatisfy { $0.memo == product.memo })
+    }
+
+    @MainActor
     func testBuyTimeUsesOneRecentPurchaseAsTheCeiling() throws {
         let product = Product(name: "フルグラ")
         let today = 20261214

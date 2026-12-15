@@ -572,23 +572,26 @@ struct PurchasePriceHistory: View {
         let orderedRows = sortedRows(in: history)
         List {
             Section {
-                HStack(spacing: 8) {
-                    ProductSummary(name: product.name, memo: product.memo)
-                    Button(action: onEditProduct) {
-                        // 編集アイコンの右に矢印を並べ、まとめてタップできるようにする
+                // 商品名とメモを含む行全体を、商品編集を開くボタンにする
+                Button(action: onEditProduct) {
+                    HStack(spacing: 8) {
+                        ProductSummary(name: product.name, memo: product.memo)
+                            .foregroundStyle(.primary)
                         HStack(spacing: 6) {
                             Image(systemName: "square.and.pencil")
                                 .font(.footnote)
+                                .foregroundStyle(Color.accentColor)
                             Image(systemName: "chevron.forward")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
                         .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
+                        .accessibilityHidden(true)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("商品を編集")
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel("商品を編集")
+                .accessibilityValue(Text(verbatim: [product.name, product.memo].compactMap { $0 }.joined(separator: "、")))
                 if !product.archived {
                     // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
                     Button(action: onAddRecord) {

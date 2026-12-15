@@ -39,6 +39,8 @@ struct SokoneBackup: Codable, Sendable {
         var name: String
         var address: String
         var phone: String
+        // メモ欄がない旧バックアップも読み込めるよう任意項目にする
+        var memo: String?
         var archived: Bool
         var pricingData: Data?
     }
@@ -94,7 +96,7 @@ extension SokoneBackup.ProductBackup {
 
 extension SokoneBackup.StoreBackup {
     init(_ s: Store) {
-        self.init(id: s.id, name: s.name, address: s.address, phone: s.phone, archived: s.archived,
+        self.init(id: s.id, name: s.name, address: s.address, phone: s.phone, memo: s.memo, archived: s.archived,
                   pricingData: s.pricingData)
     }
 
@@ -102,6 +104,7 @@ extension SokoneBackup.StoreBackup {
         s.name = name
         s.address = address
         s.phone = phone
+        s.memo = memo
         s.archived = archived
         s.pricingData = pricingData
     }

@@ -1246,6 +1246,7 @@ struct CatalogSearchBar: View {
 
 struct StoreEditor: View {
     private enum Field: Hashable { case name, address, phone }
+    private static let memoLimit = 200
     private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -1256,6 +1257,7 @@ struct StoreEditor: View {
     @State private var name: String
     @State private var address: String
     @State private var phone: String
+    @State private var memo: String
     @State private var archived: Bool
     @State private var error: String?
     @State private var showingArchiveHelp = false
@@ -1280,6 +1282,7 @@ struct StoreEditor: View {
         _name = State(initialValue: store?.name ?? name)
         _address = State(initialValue: store?.address ?? "")
         _phone = State(initialValue: store?.phone ?? "")
+        _memo = State(initialValue: store?.memo ?? "")
         _archived = State(initialValue: store?.archived ?? false)
     }
 
@@ -1371,6 +1374,9 @@ struct StoreEditor: View {
                 TextField("電話番号", text: $phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
                     .focused($focusedField, equals: .phone)
                     .frame(minHeight: 48)
+                // 店舗の補足情報を登録・編集できるようにする
+                Divider()
+                MemoField(text: $memo, limit: Self.memoLimit, expandsWithText: true)
             }
             .padding(.horizontal, 16)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -1448,7 +1454,7 @@ struct StoreEditor: View {
             return
         }
         let item = store ?? Store(name: clean(name))
-        // 電話番号だけの変更は店舗一覧の表示や順序に影響しない
+        // 電話番号やメモだけの変更は店舗一覧の表示や順序に影響しない
         let affectsCatalog = store == nil || item.name != clean(name) || item.address != clean(address) || item.archived != archived
         do {
             // 失敗した場合は、この保存で加えた変更だけを取り消す
@@ -1458,11 +1464,14 @@ struct StoreEditor: View {
                     mutation.preserve(item, \.name)
                     mutation.preserve(item, \.address)
                     mutation.preserve(item, \.phone)
+                    mutation.preserve(item, \.memo)
                     mutation.preserve(item, \.archived)
                 }
                 item.name = clean(name)
                 item.address = clean(address)
                 item.phone = clean(phone)
+                let note = clean(String(memo.prefix(Self.memoLimit)))
+                item.memo = note.isEmpty ? nil : note
                 item.archived = archived
                 if store == nil { context.insert(item) }
             }

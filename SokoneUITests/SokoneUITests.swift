@@ -21,7 +21,9 @@ final class SokoneUITests: XCTestCase {
         let history = app.navigationBars["価格の推移"]
         coffee.tap()
         XCTAssertTrue(history.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["☕️コーヒー粉"].exists)
+        // 商品名は編集ボタンになった商品セルの値として公開する
+        let productRow = app.buttons["商品を編集"]
+        XCTAssertTrue((productRow.value as? String)?.contains("☕️コーヒー粉") == true)
         snapshot("02CoffeePriceHistory")
 
         // 過去の底値578円と買いどき上限618円の間にある税込価格を入力する

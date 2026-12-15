@@ -70,6 +70,8 @@ final class Store {
     var name: String
     var address: String
     var phone: String
+    // 既存店舗にはメモがないため、任意項目として保存する
+    var memo: String?
     var archived = false
     var pricingData: Data?
 

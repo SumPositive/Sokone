@@ -48,7 +48,59 @@ struct SokoneApp: App {
         }
         #endif
         let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
-        return try ModelContainer(for: schema, configurations: [configuration])
+        let defaults = UserDefaults.standard
+        let presetKey = "catalog.shouldInstallStarterPreset"
+        // DBを作る前に新規インストールか判定し、保存に失敗した場合は次回に再試行する
+        if defaults.object(forKey: presetKey) == nil {
+            defaults.set(!FileManager.default.fileExists(atPath: configuration.url.path), forKey: presetKey)
+        }
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        if defaults.bool(forKey: presetKey) {
+            try installStarterCatalog(in: container.mainContext, on: .now)
+            defaults.set(false, forKey: presetKey)
+        }
+        return container
+    }
+
+    @MainActor
+    static func installStarterCatalog(in context: ModelContext, on date: Date) throws {
+        // 初期登録の直後に起動が中断されても、保存済みのサンプルを重複させない
+        guard try context.fetchCount(FetchDescriptor<Product>()) == 0,
+              try context.fetchCount(FetchDescriptor<ProductTag>()) == 0,
+              try context.fetchCount(FetchDescriptor<Store>()) == 0,
+              try context.fetchCount(FetchDescriptor<PriceRecord>()) == 0 else { return }
+
+        // 商品と店舗には、サンプルの使い方を案内する共通のメモを入れる
+        let memo = String(localized: "サンプルです。このまま使うか、修正するか、アーカイブして消すこともできます")
+        let market = Store(name: "スーパーA")
+        let convenienceStore = Store(name: "コンビニA")
+        market.memo = memo
+        convenienceStore.memo = memo
+        let product = Product(name: "💦天然水 2L 6本")
+        product.memo = memo
+        product.tags = ["飲み物", "常備品"]
+        product.manualOrder = 0
+        product.lastSelectedStoreID = market.id
+        let tags = ["お気に入り", "飲み物", "常備品", "食品", "日用品", "冷凍", "菓子"]
+        let today = RecordDay.key(date)
+        // 初回起動日を基準に、前日・3週間前・約2か月前の購入記録を作る
+        let twoMonthsAgo = RecordDay.calendar.date(byAdding: .month, value: -2, to: date)
+            .map(RecordDay.key) ?? RecordDay.offset(today, by: -60)
+        let purchases = [(RecordDay.offset(today, by: -1), 398),
+                         (RecordDay.offset(today, by: -21), 428), (twoMonthsAgo, 458)]
+        try context.performCatalogMutation(.all) { _ in
+            for tag in tags { context.insert(ProductTag(name: tag)) }
+            context.insert(market)
+            context.insert(convenienceStore)
+            context.insert(product)
+            for (day, price) in purchases {
+                let input = PriceInput(mode: .direct, directPrice: String(price))
+                let record = try PriceRecord(productID: product.id, storeID: market.id, day: day,
+                                             input: input, result: PriceCalculator.calculate(input))
+                record.wasPurchased = true
+                context.insert(record)
+            }
+        }
     }
 
     init() {
