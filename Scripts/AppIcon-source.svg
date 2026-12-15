@@ -1,10 +1,10 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <!-- NenrinとDialSplitと同じ小豆色を外周に使う -->
+    <!-- 外周に明るい小豆色のグラデーションを使う -->
     <linearGradient id="background" x1="0" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#bd5f57"/>
-      <stop offset="0.5" stop-color="#9c4842"/>
-      <stop offset="1" stop-color="#6f2e2c"/>
+      <stop offset="0" stop-color="#e8aca7"/>
+      <stop offset="0.5" stop-color="#d48e88"/>
+      <stop offset="1" stop-color="#b96f6c"/>
     </linearGradient>
     <linearGradient id="buy-zone" gradientUnits="userSpaceOnUse" x1="512" y1="562" x2="512" y2="948">
       <stop offset="0" stop-color="#effbf5"/>
