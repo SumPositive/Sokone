@@ -263,12 +263,13 @@ extension SokoneBackup {
         }
     }
 
-    static func restore(_ data: Data, in context: ModelContext, plan: RecordPlan,
+    static func restore(_ data: Data, in context: ModelContext,
                         persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
-        try decode(data).restore(in: context, plan: plan, persist: persist)
+        try decode(data).restore(in: context, persist: persist)
     }
 
-    func restore(in context: ModelContext, plan: RecordPlan,
+    // 利用プランの上限にかかわらずすべて読み込む。上限は、復元後に商品・店舗・記録を追加するときに適用する
+    func restore(in context: ModelContext,
                  persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> RestoreResult {
         let backup = self
         // 一覧の取得や検証を済ませるまで、既存のデータは変更しない
@@ -285,12 +286,6 @@ extension SokoneBackup {
             throw RestoreError.invalidTag
         }
 
-        if let limit = plan.catalogLimit {
-            try Self.validateCatalogLimit(.product, limit: limit, existing: products.mapValues(\.archived),
-                                          incoming: incomingProducts.mapValues(\.archived))
-            try Self.validateCatalogLimit(.store, limit: limit, existing: stores.mapValues(\.archived),
-                                          incoming: incomingStores.mapValues(\.archived))
-        }
         let productIDs = Set(products.keys).union(incomingProducts.keys)
         let storeIDs = Set(stores.keys).union(incomingStores.keys).union([Store.unknownID])
         try backup.validateRecords(productIDs: productIDs, storeIDs: storeIDs)
@@ -350,25 +345,9 @@ extension SokoneBackup {
                     recordAdded += 1
                 }
             }
-            // 復元では利用プランの上限を超える価格履歴も保持する
             return RestoreResult(productCount: backup.products.count,
                                  storeCount: backup.stores.lazy.filter { $0.id != Store.unknownID }.count,
                                  recordAdded: recordAdded, recordUpdated: backup.records.count - recordAdded)
-        }
-    }
-
-    private static func validateCatalogLimit(_ kind: CatalogRegistrationKind, limit: Int,
-                                             existing: [UUID: Bool], incoming: [UUID: Bool]) throws {
-        // 上限を超えた既存データの更新は許可し、新規登録・解除で表示枠が増える場合だけ検証する
-        guard incoming.contains(where: { id, archived in
-            !archived && existing[id] != false && (kind != .store || id != Store.unknownID)
-        }) else { return }
-        let merged = existing.merging(incoming) { _, new in new }
-        let activeCount = merged.lazy.filter { id, archived in
-            !archived && (kind != .store || id != Store.unknownID)
-        }.count
-        if limit < activeCount {
-            throw CatalogRegistrationLimit(kind: kind, limit: limit, count: activeCount, isRestoring: true)
         }
     }
 

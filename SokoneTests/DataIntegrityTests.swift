@@ -53,7 +53,7 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<Product>()).first?.tags, ["飲み物", "常備品"])
 
         let restored = try makeContext()
-        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .free)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         let stores = try restored.fetch(FetchDescriptor<Store>())
         XCTAssertEqual(stores.count, 2)
         XCTAssertTrue(stores.allSatisfy { $0.memo == product.memo })
@@ -189,7 +189,7 @@ final class DataIntegrityTests: XCTestCase {
 
         let backup = try SokoneBackup.snapshot(in: source)
         let restored = try makeContext()
-        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .free)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         let saved = try XCTUnwrap(restored.fetch(FetchDescriptor<PriceRecord>()).first)
         XCTAssertEqual(saved.photoReferences, photos)
 
@@ -197,22 +197,22 @@ final class DataIntegrityTests: XCTestCase {
         var legacy = backup
         legacy.includesPhotoReferences = nil
         legacy.records[0].photos = []
-        _ = try legacy.restore(in: restored, plan: .free)
+        _ = try legacy.restore(in: restored)
         XCTAssertEqual(saved.photoReferences, photos)
 
         // 6枚の参照を持つファイルは、既存の添付を変更せずに拒否する
         var invalid = backup
         invalid.records[0].photos.append(RecordPhotoReference(localIdentifier: "photo-extra"))
-        XCTAssertThrowsError(try invalid.restore(in: restored, plan: .plus))
+        XCTAssertThrowsError(try invalid.restore(in: restored))
         XCTAssertEqual(saved.photoReferences, photos)
 
         // 旧1枚の形式を読み込み、続けて添付を外した状態も復元できる
         var single = backup
         single.records[0].additionalPhotos = nil
-        _ = try single.restore(in: restored, plan: .free)
+        _ = try single.restore(in: restored)
         XCTAssertEqual(saved.photoReferences, Array(photos.prefix(1)))
         single.records[0].photo = nil
-        _ = try single.restore(in: restored, plan: .free)
+        _ = try single.restore(in: restored)
         XCTAssertTrue(saved.photoReferences.isEmpty)
     }
 
@@ -258,20 +258,32 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(memos, (3...7).map { Optional("記録\($0)") })
     }
 
-    @MainActor
-    func testAutomaticBackupWritesToAutoBackupByDefaultName() throws {
-        let manager = FileManager.default
-        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: folder) }
+    func testAutomaticBackupRecognizesItsDefaultFolder() {
+        let base = URL(fileURLWithPath: "/tmp/container/Documents", isDirectory: true)
+        // 「底値メモ」とその中の保存用フォルダだけを既定の保存先とみなす
+        XCTAssertTrue(AutomaticBackupFiles.isDefaultFolder(base, in: base))
+        XCTAssertTrue(AutomaticBackupFiles.isDefaultFolder(base.appendingPathComponent("Sokone_Automatic_Backups"), in: base))
+        XCTAssertFalse(AutomaticBackupFiles.isDefaultFolder(base.appendingPathComponent("家計"), in: base))
+        XCTAssertFalse(AutomaticBackupFiles.isDefaultFolder(base, in: nil))
+    }
 
-        let context = try makeContext()
-        _ = try seed(context)
-        let snapshot = try SokoneBackup.snapshot(in: context)
-        XCTAssertNotNil(try AutomaticBackupFiles.save(snapshot, in: folder,
-                                                      directoryName: AutomaticBackupFiles.defaultDirectoryName,
-                                                      owner: UUID(), previousDigest: nil, keeping: 5))
-        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), ["AutoBackup"])
+    func testAutomaticBackupListReadsDateAndOwnerFromFilenames() {
+        let folder = URL(fileURLWithPath: "/tmp/Documents/Sokone_Automatic_Backups", isDirectory: true)
+        let owner = UUID()
+        func file(_ date: String, in folder: URL) -> URL {
+            folder.appendingPathComponent("Sokone_Auto_\(date)_\(owner.uuidString)_\(UUID().uuidString).json")
+        }
+        let older = file("20261215_093000000Z", in: folder)
+        let newer = file("20261216_093000000Z", in: folder)
+        // 手動のファイルと、保存用フォルダの外にあるファイルは一覧に出さない
+        let entries = AutomaticBackupFiles.entries(from: [
+            older, folder.appendingPathComponent("Sokone_Backup_manual.json"), newer,
+            file("20261217_093000000Z", in: folder.deletingLastPathComponent())
+        ])
+        XCTAssertEqual(entries.map(\.url), [newer, older])
+        XCTAssertEqual(entries.first?.owner, owner)
+        // ファイル名の日時は世界標準時として読む
+        XCTAssertEqual(entries.first?.date, ISO8601DateFormatter().date(from: "2026-12-16T09:30:00Z"))
     }
 
     @MainActor
@@ -295,12 +307,16 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertTrue(migrated.isEnabled)
 
         // オフにしても選んだ保存先を残し、既定に戻したときだけ消す
+        defaults.set(Data([2]), forKey: "automaticBackup.digest")
         migrated.stop()
         let stopped = AutomaticBackup(defaults: defaults)
         XCTAssertFalse(stopped.isEnabled)
         XCTAssertEqual(stopped.folderName, "家計")
         stopped.start()
+        // オンにし直しても前回の内容を覚えておき、同じ世代を増やさない
+        XCTAssertEqual(defaults.data(forKey: "automaticBackup.digest"), Data([2]))
         stopped.useDefaultFolder()
+        XCTAssertNil(defaults.data(forKey: "automaticBackup.digest"))
         XCTAssertTrue(stopped.isEnabled)
         XCTAssertNil(AutomaticBackup(defaults: defaults).bookmark)
     }
@@ -313,9 +329,9 @@ final class DataIntegrityTests: XCTestCase {
         let data = try JSONEncoder().encode(backup)
         let restored = try makeContext()
 
-        let first = try SokoneBackup.restore(data, in: restored, plan: .free)
+        let first = try SokoneBackup.restore(data, in: restored)
         XCTAssertEqual(first, .init(productCount: 1, storeCount: 1, recordAdded: 1, recordUpdated: 0))
-        let second = try SokoneBackup.restore(data, in: restored, plan: .free)
+        let second = try SokoneBackup.restore(data, in: restored)
         XCTAssertEqual(second, .init(productCount: 1, storeCount: 1, recordAdded: 0, recordUpdated: 1))
 
         let reopened = ModelContext(restored.container)
@@ -365,14 +381,14 @@ final class DataIntegrityTests: XCTestCase {
             invalid.products[0].name = "上書きされてはいけない名前"
             change(&invalid)
             let data = try JSONEncoder().encode(invalid)
-            XCTAssertThrowsError(try SokoneBackup.restore(data, in: context, plan: .free)) {
+            XCTAssertThrowsError(try SokoneBackup.restore(data, in: context)) {
                 XCTAssertEqual($0 as? SokoneBackup.RestoreError, expected)
             }
             XCTAssertEqual(product.name, "コーヒー")
             XCTAssertEqual(record.memo, "特売\n残り2個")
             XCTAssertFalse(context.hasChanges)
         }
-        XCTAssertThrowsError(try SokoneBackup.restore(Data("{".utf8), in: context, plan: .free))
+        XCTAssertThrowsError(try SokoneBackup.restore(Data("{".utf8), in: context))
     }
 
     @MainActor
@@ -395,7 +411,7 @@ final class DataIntegrityTests: XCTestCase {
         backup.records.append(extraRecord)
         let data = try JSONEncoder().encode(backup)
 
-        XCTAssertThrowsError(try SokoneBackup.restore(data, in: context, plan: .free, persist: { pending in
+        XCTAssertThrowsError(try SokoneBackup.restore(data, in: context, persist: { pending in
             // 変更がすべて適用された状態で保存失敗を再現する
             XCTAssertTrue(pending.hasChanges)
             XCTAssertEqual(product.name, "変更後の商品")
@@ -435,7 +451,7 @@ final class DataIntegrityTests: XCTestCase {
         backup.records[0].memo = nil
 
         let restored = try makeContext()
-        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .free)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         let record = try XCTUnwrap(restored.fetch(FetchDescriptor<PriceRecord>()).first)
         XCTAssertEqual(record.storeID, Store.unknownID)
         XCTAssertEqual(record.taxInclusiveTotal, 1211)
@@ -489,7 +505,7 @@ final class DataIntegrityTests: XCTestCase {
 
         // 圧縮した古い記録も、圧縮前のファイルから復元できる
         let restored = try makeContext()
-        let result = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .free)
+        let result = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         XCTAssertEqual(result.recordAdded, backup.records.count)
         XCTAssertEqual(Set(try restored.fetch(FetchDescriptor<PriceRecord>()).map(\.id)), Set(backup.records.map(\.id)))
     }
@@ -611,7 +627,7 @@ final class DataIntegrityTests: XCTestCase {
         }
 
         let context = try makeContext()
-        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: context, plan: .free)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: context)
         let product = try XCTUnwrap(context.fetch(FetchDescriptor<Product>()).first)
         let newRecord = try makeRecord(for: product)
         let originalIDs = Set(backup.records.map(\.id))
@@ -805,37 +821,43 @@ final class DataIntegrityTests: XCTestCase {
                 XCTAssertNoThrow(try kind.requireSlot(in: context, plan: .plus))
             }
 
-            var backup = try SokoneBackup.snapshot(in: context)
-            let productIndex = try XCTUnwrap(backup.products.firstIndex { $0.id == archivedProduct.id })
-            let storeIndex = try XCTUnwrap(backup.stores.firstIndex { $0.id == archivedStore.id })
-            backup.products[productIndex].archived = false
-            XCTAssertThrowsError(try backup.restore(in: context, plan: plan)) {
-                XCTAssertEqual($0 as? CatalogRegistrationLimit, .init(kind: .product, limit: limit, count: limit + 1, isRestoring: true))
+        }
+    }
+
+    @MainActor
+    func testRestoreKeepsEverythingAndLimitsOnlyNewAdditions() throws {
+        // 広告付きの上限も超える件数を用意し、どの無料プランでも復元後の追加だけを制限する
+        let original = try makeContext()
+        let products = (1...21).map { Product(name: "商品 \($0)") }
+        let stores = (1...21).map { Store(name: "店舗 \($0)") }
+        products.forEach { original.insert($0) }
+        stores.forEach { original.insert($0) }
+        let input = PriceInput(mode: .direct, directPrice: "100")
+        let recordCount = 31
+        for index in 0..<recordCount {
+            original.insert(try PriceRecord(productID: products[0].id, storeID: stores[0].id,
+                                            day: RecordDay.offset(20261216, by: -index),
+                                            input: input, result: PriceCalculator.calculate(input)))
+        }
+        try original.save()
+
+        let restored = try makeContext()
+        let result = try SokoneBackup.snapshot(in: original).restore(in: restored)
+        XCTAssertEqual(result, .init(productCount: 21, storeCount: 21, recordAdded: recordCount, recordUpdated: 0))
+        XCTAssertEqual(try CatalogRegistrationKind.product.activeCount(in: restored), 21)
+        XCTAssertEqual(try CatalogRegistrationKind.store.activeCount(in: restored), 21)
+        XCTAssertEqual(try restored.fetchCount(FetchDescriptor<PriceRecord>()), recordCount)
+
+        for (plan, limit) in [(RecordPlan.free, 5), (.advertising, 20)] {
+            for kind in [CatalogRegistrationKind.product, .store] {
+                XCTAssertThrowsError(try kind.requireSlot(in: restored, plan: plan)) {
+                    XCTAssertEqual($0 as? CatalogRegistrationLimit, .init(kind: kind, limit: limit, count: 21))
+                }
             }
-
-            let productToArchive = try XCTUnwrap(backup.products.firstIndex { $0.id == products[0].id })
-            backup.products[productToArchive].archived = true
-            backup.stores[storeIndex].archived = false
-            XCTAssertThrowsError(try backup.restore(in: context, plan: plan)) {
-                XCTAssertEqual($0 as? CatalogRegistrationLimit, .init(kind: .store, limit: limit, count: limit + 1, isRestoring: true))
+            XCTAssertThrowsError(try restored.requiresPriceRecordReplacement(for: products[0].id, plan: plan,
+                                                                             canReplaceOldest: true)) {
+                XCTAssertEqual($0 as? RecordCapacityError, .alreadyOverLimit(count: recordCount))
             }
-            XCTAssertFalse(products[0].archived)
-            XCTAssertTrue(archivedProduct.archived)
-            XCTAssertTrue(archivedStore.archived)
-
-            // 別の商品・店舗のアーカイブで空きを作れば同じ復元で入れ替えられる
-            let storeToArchive = try XCTUnwrap(backup.stores.firstIndex { $0.id == stores[0].id })
-            backup.stores[storeToArchive].archived = true
-            _ = try backup.restore(in: context, plan: plan)
-            XCTAssertFalse(archivedProduct.archived)
-            XCTAssertFalse(archivedStore.archived)
-            XCTAssertEqual(try CatalogRegistrationKind.product.activeCount(in: context), limit)
-            XCTAssertEqual(try CatalogRegistrationKind.store.activeCount(in: context), limit)
-
-            // 上限のあるプランに切り替えても、既存データの更新は許可する
-            _ = try backup.restore(in: context, plan: .free)
-            XCTAssertEqual(try CatalogRegistrationKind.product.activeCount(in: context), limit)
-            XCTAssertEqual(try CatalogRegistrationKind.store.activeCount(in: context), limit)
         }
     }
 
@@ -964,7 +986,7 @@ final class DataIntegrityTests: XCTestCase {
         backup.tags = []
         backup.products[0].tagNames = "まとめ買い"
         let restored = try makeContext()
-        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored, plan: .plus)
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         XCTAssertEqual(try restored.fetch(FetchDescriptor<ProductTag>()).map(\.name), ["まとめ買い"])
     }
 

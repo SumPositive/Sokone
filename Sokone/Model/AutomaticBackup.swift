@@ -1,5 +1,5 @@
 // 自動バックアップ
-// iCloud Driveの「底値メモ／AutoBackup」か、利用者が選んだフォルダへのJSON保存と、端末ごとの世代管理を行う
+// iCloud Driveの「底値メモ／Sokone_Automatic_Backups」か、利用者が選んだフォルダへのJSON保存と、端末ごとの世代管理を行う
 
 import CryptoKit
 import Foundation
@@ -14,12 +14,12 @@ final class AutomaticBackup {
     private static let interval: TimeInterval = 24 * 60 * 60
 
     private let defaults: UserDefaults
-    private let sourceID: UUID
+    let sourceID: UUID
     private var lastCheckedAt: Date?
     private var lastDigest: Data?
 
     private(set) var isEnabled: Bool
-    // 利用者が選んだ保存先。nilなら既定の「底値メモ／AutoBackup」に保存する
+    // 利用者が選んだ保存先。nilなら既定の「底値メモ／Sokone_Automatic_Backups」に保存する
     private(set) var bookmark: Data?
     private(set) var destinationVersion = UUID()
     private(set) var folderName: String?
@@ -44,33 +44,39 @@ final class AutomaticBackup {
     }
 
     func start() {
-        clearSchedule()
+        // 保存先が変わらなければ前回の内容を覚えておき、オンにし直すだけでは新しい世代を作らない
+        restartSchedule()
         isEnabled = true
         defaults.set(true, forKey: "automaticBackup.enabled")
-        destinationVersion = UUID()
     }
 
     func useDefaultFolder() {
-        clearSchedule()
+        guard bookmark != nil else { return restartSchedule() }
         bookmark = nil
         folderName = nil
         defaults.removeObject(forKey: "automaticBackup.folder")
         defaults.removeObject(forKey: "automaticBackup.folderName")
-        destinationVersion = UUID()
+        forgetSavedContent()
+        restartSchedule()
     }
 
-    func chooseFolder(_ url: URL) {
+    func chooseFolder(_ url: URL) async {
+        // 「底値メモ」かその中の保存用フォルダを選んだ場合は、既定の保存先として扱う
+        let isDefault = await Task.detached(priority: .userInitiated) {
+            AutomaticBackupFiles.isDefaultFolder(url, in: AutomaticBackupFiles.defaultFolder())
+        }.value
+        if isDefault { return useDefaultFolder() }
         // アプリを開き直した後も、利用者が選んだフォルダに書き込めるようにする
         do {
             guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileWriteNoPermission) }
             defer { url.stopAccessingSecurityScopedResource() }
             let data = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-            clearSchedule()
             folderName = url.lastPathComponent
             defaults.set(folderName, forKey: "automaticBackup.folderName")
             defaults.set(data, forKey: "automaticBackup.folder")
             bookmark = data
-            destinationVersion = UUID()
+            forgetSavedContent()
+            restartSchedule()
         } catch {
             failed = true
             iCloudUnavailable = false
@@ -79,45 +85,54 @@ final class AutomaticBackup {
 
     func stop() {
         // 選んだ保存先は残し、次にオンにしたときも同じ場所に保存する
-        clearSchedule()
         isEnabled = false
+        failed = false
+        iCloudUnavailable = false
         defaults.set(false, forKey: "automaticBackup.enabled")
     }
 
-    private func clearSchedule() {
-        // 停止や保存先の変更で、すでに書き出したファイルは削除しない
+    private func restartSchedule() {
+        // 次の定期確認を待たずに、現在の保存先への保存を試す
         lastCheckedAt = nil
-        lastSavedAt = nil
-        lastDigest = nil
         failed = false
         iCloudUnavailable = false
-        for key in ["automaticBackup.lastChecked", "automaticBackup.lastSaved", "automaticBackup.digest"] {
-            defaults.removeObject(forKey: key)
-        }
+        defaults.removeObject(forKey: "automaticBackup.lastChecked")
+        destinationVersion = UUID()
+    }
+
+    private func forgetSavedContent() {
+        // 保存先を変えたときは、同じ内容でも新しい保存先に書き出す。書き出し済みのファイルは削除しない
+        lastSavedAt = nil
+        lastDigest = nil
+        defaults.removeObject(forKey: "automaticBackup.lastSaved")
+        defaults.removeObject(forKey: "automaticBackup.digest")
     }
 
     func runWhileActive(in context: ModelContext, plans: RecordPlanStore) async {
         // 画面の初期表示を優先し、長時間開いたままでも保存の機会を作る
         try? await Task.sleep(for: .seconds(2))
         while !Task.isCancelled, plans.plan == .plus, isEnabled {
-            await saveIfDue(in: context)
-            try? await Task.sleep(for: .seconds(60 * 60))
+            // 前の保存先への書き込みや編集と重なって見送ったときは、短い間隔で試し直す
+            let postponed = await saveIfDue(in: context)
+            try? await Task.sleep(for: .seconds(postponed ? 5 : 60 * 60))
         }
     }
 
-    private func saveIfDue(in context: ModelContext) async {
-        guard isEnabled, !context.hasChanges, !isSaving else { return }
+    // ほかの処理と重なって保存を見送った場合だけtrueを返す
+    private func saveIfDue(in context: ModelContext) async -> Bool {
+        guard isEnabled else { return false }
         let bookmark = self.bookmark
         let version = destinationVersion
         let now = Date.now
-        if let lastCheckedAt, now < lastCheckedAt.addingTimeInterval(Self.interval), lastCheckedAt <= now { return }
+        if let lastCheckedAt, now < lastCheckedAt.addingTimeInterval(Self.interval), lastCheckedAt <= now { return false }
+        guard !context.hasChanges, !isSaving else { return true }
 
         isSaving = true
         defer { isSaving = false }
         do {
             let backup = try SokoneBackup.snapshot(in: context)
             // 初期状態の空データで、機種変更前のバックアップを置き換えない
-            guard !backup.products.isEmpty || !backup.stores.isEmpty || !backup.tags.isEmpty || !backup.records.isEmpty else { return }
+            guard !backup.products.isEmpty || !backup.stores.isEmpty || !backup.tags.isEmpty || !backup.records.isEmpty else { return false }
             let owner = sourceID
             let previousDigest = lastDigest
             let count = Self.generationCount
@@ -125,7 +140,7 @@ final class AutomaticBackup {
                 try AutomaticBackupFiles.save(backup, to: bookmark, owner: owner,
                                               previousDigest: previousDigest, keeping: count)
             }.value
-            guard isEnabled, destinationVersion == version else { return }
+            guard isEnabled, destinationVersion == version else { return false }
             if let refreshed = outcome.refreshedBookmark {
                 // フォルダの移動などで古くなった参照を作り直し、次回からはそれを使う
                 // 保存先は変わらないため、実行中の自動保存は続ける
@@ -143,21 +158,92 @@ final class AutomaticBackup {
             failed = false
             iCloudUnavailable = false
         } catch {
-            guard isEnabled, destinationVersion == version else { return }
+            guard isEnabled, destinationVersion == version else { return false }
             failed = true
             iCloudUnavailable = error is AutomaticBackupFiles.ICloudUnavailable
+        }
+        return false
+    }
+}
+
+// 既定の保存先にある自動バックアップの一覧
+// 機種変更の直後など、まだ端末に届いていないファイルも出せるようiCloudに問い合わせる
+@MainActor
+@Observable
+final class AutomaticBackupList {
+    enum State {
+        case loading
+        case unavailable
+        case loaded([AutomaticBackupFiles.Entry])
+    }
+
+    private(set) var state = State.loading
+
+    // 画面の表示中だけ監視し、呼び出し元のタスクが取り消されたら終える
+    func observe() async {
+        state = .loading
+        let folder = await Task.detached(priority: .userInitiated) { AutomaticBackupFiles.defaultFolder() }.value
+        guard !Task.isCancelled else { return }
+        guard folder != nil else {
+            state = .unavailable
+            return
+        }
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        query.predicate = NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "Sokone_Auto_*.json")
+        // 検索を始める前に通知を受け取れるようにし、最初の結果を取りこぼさない
+        let updates = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let center = NotificationCenter.default
+            let names: [Notification.Name] = [.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate]
+            let observers = names.map { name in
+                center.addObserver(forName: name, object: query, queue: .main) { _ in continuation.yield() }
+            }
+            continuation.onTermination = { _ in observers.forEach { center.removeObserver($0) } }
+        }
+        guard query.start() else {
+            state = .unavailable
+            return
+        }
+        defer { query.stop() }
+        for await _ in updates {
+            query.disableUpdates()
+            let urls = query.results.compactMap {
+                ($0 as? NSMetadataItem)?.value(forAttribute: NSMetadataItemURLKey) as? URL
+            }
+            query.enableUpdates()
+            state = .loaded(AutomaticBackupFiles.entries(from: urls))
         }
     }
 }
 
 // ファイルの処理はメインスレッドを離れ、保存先へのアクセスとファイル協調をまとめて行う
 enum AutomaticBackupFiles {
-    // 既定の保存先は、iCloud Driveに「底値メモ」と表示されるアプリのフォルダの中に作る
-    static let defaultDirectoryName = "AutoBackup"
-    // 利用者が選んだフォルダでは、ほかのファイルと混ざらない名前を使う
-    static let customDirectoryName = "Sokone_Automatic_Backups"
+    // 既定の保存先でも利用者が選んだフォルダでも、ほかのファイルと混ざらないよう同じ名前のフォルダを作る
+    static let directoryName = "Sokone_Automatic_Backups"
 
     struct ICloudUnavailable: Error {}
+
+    // ファイル名から読み取った保存日時と、保存した端末の識別子
+    struct Entry: Identifiable, Sendable {
+        let url: URL
+        let date: Date
+        let owner: UUID
+        var id: URL { url }
+    }
+
+    // iCloud Driveに「底値メモ」と表示されるフォルダ。iCloudを使えなければnil
+    // 準備に時間がかかることがあるため、メインスレッドの外で呼ぶ
+    static func defaultFolder() -> URL? {
+        FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+            .appendingPathComponent("Documents", isDirectory: true)
+    }
+
+    static func isDefaultFolder(_ url: URL, in defaultFolder: URL?) -> Bool {
+        guard let defaultFolder else { return false }
+        let path = url.resolvingSymlinksInPath().path
+        let base = defaultFolder.resolvingSymlinksInPath()
+        return path == base.path || path == base.appendingPathComponent(directoryName).path
+    }
 
     struct Outcome: Sendable {
         // 新しい世代を書き出した場合だけ、その内容のダイジェスト
@@ -169,14 +255,9 @@ enum AutomaticBackupFiles {
     static func save(_ backup: SokoneBackup, to bookmark: Data?, owner: UUID,
                      previousDigest: Data?, keeping count: Int) throws -> Outcome {
         guard let bookmark else {
-            // コンテナの準備には時間がかかることがあるため、保存処理と同じくメインスレッドの外で呼ぶ
-            guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else {
-                throw ICloudUnavailable()
-            }
-            let documents = container.appendingPathComponent("Documents", isDirectory: true)
-            try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-            let digest = try save(backup, in: documents, directoryName: defaultDirectoryName, owner: owner,
-                                  previousDigest: previousDigest, keeping: count)
+            guard let folder = defaultFolder() else { throw ICloudUnavailable() }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let digest = try save(backup, in: folder, owner: owner, previousDigest: previousDigest, keeping: count)
             return Outcome(digest: digest, refreshedBookmark: nil)
         }
         var stale = false
@@ -192,7 +273,7 @@ enum AutomaticBackupFiles {
         return Outcome(digest: digest, refreshedBookmark: refreshed)
     }
 
-    static func save(_ backup: SokoneBackup, in folder: URL, directoryName: String = customDirectoryName, owner: UUID,
+    static func save(_ backup: SokoneBackup, in folder: URL, owner: UUID,
                      previousDigest: Data?, keeping count: Int) throws -> Data? {
         let digest = try contentDigest(backup)
         let data = try digest == previousDigest ? nil : backup.exportData()
@@ -239,14 +320,35 @@ enum AutomaticBackupFiles {
         return Data(SHA256.hash(data: try encoder.encode(content)))
     }
 
+    // 保存用フォルダの直下にある自動バックアップだけを、新しい順に返す
+    static func entries(from urls: [URL]) -> [Entry] {
+        let formatter = nameDateFormatter()
+        return urls.compactMap { url -> Entry? in
+            guard url.deletingLastPathComponent().lastPathComponent == directoryName,
+                  let name = nameParts(of: url), let date = formatter.date(from: name.date) else { return nil }
+            return Entry(url: url, date: date, owner: name.owner)
+        }.sorted { ($1.date, $1.url.lastPathComponent) < ($0.date, $0.url.lastPathComponent) }
+    }
+
+    private static func nameParts(of url: URL) -> (date: String, owner: UUID)? {
+        let name = url.deletingPathExtension().lastPathComponent.split(separator: "_")
+        guard url.pathExtension == "json", name.count == 6, name[0] == "Sokone", name[1] == "Auto",
+              let owner = UUID(uuidString: String(name[4])), UUID(uuidString: String(name[5])) != nil else { return nil }
+        return ("\(name[2])_\(name[3])", owner)
+    }
+
     private static func backupName(date: Date, owner: UUID) -> String {
+        "Sokone_Auto_\(nameDateFormatter().string(from: date))_\(owner.uuidString)_\(UUID().uuidString).json"
+    }
+
+    private static func nameDateFormatter() -> DateFormatter {
         // 端末の言語や時差設定が変わっても、ファイル名の順で保存日時を比較する
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyyMMdd_HHmmssSSS'Z'"
-        return "Sokone_Auto_\(formatter.string(from: date))_\(owner.uuidString)_\(UUID().uuidString).json"
+        return formatter
     }
 
     private static let itemKeys: Set<URLResourceKey> = [
@@ -258,10 +360,7 @@ enum AutomaticBackupFiles {
         let entries = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
         return try entries.filter { url in
             // 手動ファイルや別端末のバックアップは整理の対象に含めない
-            let name = url.deletingPathExtension().lastPathComponent.split(separator: "_")
-            guard url.pathExtension == "json", name.count == 6, name[0] == "Sokone", name[1] == "Auto",
-                  let ownerID = UUID(uuidString: String(name[4])), ownerID == owner,
-                  UUID(uuidString: String(name[5])) != nil else { return false }
+            guard nameParts(of: url)?.owner == owner else { return false }
             let values = try url.resourceValues(forKeys: keys)
             return values.isRegularFile == true && values.isSymbolicLink != true
         }.sorted { $1.lastPathComponent < $0.lastPathComponent }

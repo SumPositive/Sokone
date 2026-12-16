@@ -329,14 +329,10 @@ struct CatalogRegistrationLimit: LocalizedError, Equatable {
     let kind: CatalogRegistrationKind
     let limit: Int
     let count: Int
-    var isRestoring = false
 
     var errorDescription: String? { message() }
 
     func message(forUnarchiving: Bool = false) -> String {
-        if isRestoring {
-            return String(localized: "復元後は\(count)件、上限は\(limit)件です。復元するには、先に\(count - limit)件をアーカイブしてください。")
-        }
         // 先頭行に件数をまとめ、操作に合った案内を次の行に置く
         let summary = String(localized: "現在\(count)件／上限\(limit)件")
         let required = count - limit + 1

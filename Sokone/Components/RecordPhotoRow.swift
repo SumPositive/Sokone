@@ -37,17 +37,16 @@ enum RecordPhotoLibrary {
             }
     }
 
-    static func image(for reference: RecordPhotoReference, canLoadFromCloud: Bool, pixelSize: CGFloat = 1600) async -> UIImage? {
+    static func image(for reference: RecordPhotoReference, pixelSize: CGFloat = 1600) async -> UIImage? {
         guard hasReadAccess else { return nil }
-        let asset = await Task.detached {
-            findAsset(for: reference, canLoadFromCloud: canLoadFromCloud)
-        }.value
+        let asset = await Task.detached { findAsset(for: reference) }.value
         guard let asset, !Task.isCancelled else { return nil }
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .fast
-        options.isNetworkAccessAllowed = canLoadFromCloud
+        // 元の写真がiCloudにだけある場合も、プランにかかわらず表示する
+        options.isNetworkAccessAllowed = true
         return await withCheckedContinuation { continuation in
             // 中間画像を除き、完了・エラー・キャンセルのいずれかで一度だけ再開する
             let finished = OSAllocatedUnfairLock(initialState: false)
@@ -66,12 +65,12 @@ enum RecordPhotoLibrary {
         }
     }
 
-    private static func findAsset(for reference: RecordPhotoReference, canLoadFromCloud: Bool) -> PHAsset? {
+    private static func findAsset(for reference: RecordPhotoReference) -> PHAsset? {
         if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [reference.localIdentifier], options: nil).firstObject {
             return asset.mediaType == .image ? asset : nil
         }
-        // 機種変更時は、プレミアムでクラウドの識別子から端末内の写真を引き直す
-        guard canLoadFromCloud, let data = reference.cloudIdentifier,
+        // 機種変更時は、クラウドの識別子から端末内の写真を引き直す
+        guard let data = reference.cloudIdentifier,
               let identifier = try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHCloudIdentifier.self, from: data)
         else { return nil }
         let library = PHPhotoLibrary.shared()
@@ -118,7 +117,6 @@ struct RecordPhotoRow: View {
     @State private var needsSettings = false
 
     private var availableSlots: Int { max(0, plans.photoLimit - references.count) }
-    private var canLoadFromCloud: Bool { plans.plan == .plus }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -136,9 +134,16 @@ struct RecordPhotoRow: View {
                 if isSaving {
                     ProgressView().accessibilityLabel("写真を保存中")
                 } else if !references.isEmpty {
-                    Text("\(references.count) / \(plans.photoLimit)枚")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    // 復元やプラン変更で上限を超えているときは、枚数だけを表示する
+                    Group {
+                        if plans.photoLimit < references.count {
+                            Text("\(references.count)枚")
+                        } else {
+                            Text("\(references.count) / \(plans.photoLimit)枚")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
                 photoMenu
             }
@@ -148,7 +153,7 @@ struct RecordPhotoRow: View {
                     HStack(spacing: 6) {
                         ForEach(references) { reference in
                             RecordPhotoThumbnail(reference: reference, capturedImage: recentCaptures[reference.id],
-                                                 canLoadFromCloud: canLoadFromCloud, refreshCount: refreshCount,
+                                                 refreshCount: refreshCount,
                                                  open: { previewStart = reference })
                         }
                     }
@@ -171,7 +176,7 @@ struct RecordPhotoRow: View {
                 サムネイルをタップすると写真を表示します。記録の編集中は、写真シート右上の「解除」で、表示中の写真の添付を外せます。「写真」アプリから元の写真を削除すると、記録から表示できなくなります。表示には対象の写真へのアクセス許可が必要です。
 
                 **iCloud写真とバックアップ**
-                プレミアムでは、同じiCloudアカウントの「iCloud写真」に元の写真があれば表示できます。底値メモとバックアップには参照だけを保存します。
+                機種変更後も、同じiCloudアカウントの「iCloud写真」に元の写真があれば表示できます。底値メモとバックアップには参照だけを保存します。
                 """)
         }
         .sheet(item: $previewStart) { start in
@@ -288,14 +293,12 @@ struct RecordPhotoRow: View {
 private struct RecordPhotoThumbnail: View {
     let reference: RecordPhotoReference
     let capturedImage: UIImage?
-    let canLoadFromCloud: Bool
     let refreshCount: Int
     let open: () -> Void
     @State private var image: UIImage?
 
     private struct Request: Equatable {
         let reference: RecordPhotoReference
-        let canLoadFromCloud: Bool
         let refreshCount: Int
     }
 
@@ -317,8 +320,8 @@ private struct RecordPhotoThumbnail: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("添付した写真を表示")
-        .task(id: Request(reference: reference, canLoadFromCloud: canLoadFromCloud, refreshCount: refreshCount)) {
-            let result = await RecordPhotoLibrary.image(for: reference, canLoadFromCloud: canLoadFromCloud, pixelSize: 240)
+        .task(id: Request(reference: reference, refreshCount: refreshCount)) {
+            let result = await RecordPhotoLibrary.image(for: reference, pixelSize: 240)
             if !Task.isCancelled { image = result }
         }
     }
@@ -392,7 +395,6 @@ private struct RecordPhotoGallery: View {
     let recentCaptures: [String: UIImage]
     let onRemove: ((RecordPhotoReference) -> Void)?
     @Environment(\.dismiss) private var dismiss
-    @Environment(RecordPlanStore.self) private var plans
     @State private var references: [RecordPhotoReference]
     @State private var selectedID: String?
     @State private var confirmingRemoval = false
@@ -417,7 +419,7 @@ private struct RecordPhotoGallery: View {
                     LazyHStack(spacing: 0) {
                         ForEach(references) { reference in
                             RecordPhotoPreview(reference: reference, capturedImage: recentCaptures[reference.id],
-                                               canLoadFromCloud: plans.plan == .plus, isSelected: selectedID == reference.id)
+                                               isSelected: selectedID == reference.id)
                                 .containerRelativeFrame([.horizontal, .vertical])
                                 .id(reference.id)
                         }
@@ -518,7 +520,6 @@ private struct RecordPhotoGallery: View {
 private struct RecordPhotoPreview: View {
     let reference: RecordPhotoReference
     let capturedImage: UIImage?
-    let canLoadFromCloud: Bool
     let isSelected: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -528,7 +529,6 @@ private struct RecordPhotoPreview: View {
 
     private struct Request: Equatable {
         let isSelected: Bool
-        let canLoadFromCloud: Bool
         let reloadCount: Int
     }
 
@@ -553,10 +553,10 @@ private struct RecordPhotoPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: Request(isSelected: isSelected, canLoadFromCloud: canLoadFromCloud, reloadCount: reloadCount)) {
+        .task(id: Request(isSelected: isSelected, reloadCount: reloadCount)) {
             guard isSelected else { return }
             isLoading = true
-            let result = await RecordPhotoLibrary.image(for: reference, canLoadFromCloud: canLoadFromCloud)
+            let result = await RecordPhotoLibrary.image(for: reference)
             guard !Task.isCancelled else { return }
             loadedImage = result
             isLoading = false

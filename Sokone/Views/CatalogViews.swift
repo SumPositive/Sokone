@@ -1600,9 +1600,9 @@ private struct SettingsView: View {
                     panelHeading("プランと購入")
                 }
                 Section {
+                    if plans.plan == .plus { AutomaticBackupRow() }
                     BackupExportRow()
                     BackupImportRow()
-                    if plans.plan == .plus { AutomaticBackupRow() }
                 } header: {
                     HStack(spacing: 7) {
                         panelHeading("バックアップ")
@@ -1656,7 +1656,7 @@ private struct SettingsView: View {
                     「バックアップを読み込む」で圧縮前のファイルを選ぶと、圧縮で削除した記録を復元できます。同じ記録はファイルの内容で上書きされ、書き出し後に追加した記録は残ります。
 
                     **iCloud Driveに自動バックアップ**
-                    プレミアムでオンにすると、アプリの使用中に変更があるデータを1日1回まで書き出し、端末ごとに最新\(AutomaticBackup.generationCount)世代を残します。保存先はiCloud Driveの「底値メモ／AutoBackup」です。「保存先を変更」で別のフォルダを選ぶと、その中の「Sokone_Automatic_Backups」に保存します。復元するときは「バックアップを読み込む」で日付付きのファイルを選びます。
+                    プレミアムでオンにすると、アプリの使用中に変更があるデータを1日1回まで書き出し、端末ごとに最新\(AutomaticBackup.generationCount)世代を残します。保存先はiCloud Driveの「底値メモ／Sokone_Automatic_Backups」です。「保存先を変更」で別のフォルダを選ぶと、その中に「Sokone_Automatic_Backups」を作って保存します。復元するときは「バックアップを読み込む」の「自動バックアップ」から日時を選びます。別のフォルダに保存したものは「iCloud Driveなどから選ぶ」で選びます。
                     """)
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -1716,7 +1716,7 @@ private struct AutomaticBackupRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: Binding(get: { backup.isEnabled }, set: { enabled in
-                // 保存先を選ばなくても、既定の「底値メモ／AutoBackup」ですぐに使い始められる
+                // 保存先を選ばなくても、既定の「底値メモ／Sokone_Automatic_Backups」ですぐに使い始められる
                 if enabled { backup.start() } else { backup.stop() }
             })) {
                 SettingsRowLabel(title: "iCloud Driveに自動バックアップ", systemImage: "icloud.and.arrow.up",
@@ -1727,7 +1727,7 @@ private struct AutomaticBackupRow: View {
                 .foregroundStyle(.secondary)
             Group {
                 if backup.bookmark == nil {
-                    Text("保存先：iCloud Driveの「底値メモ／AutoBackup」")
+                    Text("保存先：iCloud Driveの「底値メモ／Sokone_Automatic_Backups」")
                 } else {
                     Text("保存先：\(backup.folderName ?? "")")
                 }
@@ -1740,7 +1740,7 @@ private struct AutomaticBackupRow: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if backup.iCloudUnavailable {
-                    Text("iCloud Driveを使えません。iOSの設定でiCloud Driveをオンにするか、保存先を変更してください。")
+                    Text("iCloud Driveを使えません。iOSの設定でiCloudにサインインし、iCloud Driveと「底値メモ」をオンにするか、保存先を変更してください。")
                         .font(.footnote).foregroundStyle(.red)
                 } else if backup.failed {
                     Text("自動バックアップを保存できませんでした。保存先を確認してください。")
@@ -1749,7 +1749,7 @@ private struct AutomaticBackupRow: View {
                 Button("保存先を変更") { choosingFolder = true }
                     .buttonStyle(.borderless)
                 if backup.bookmark != nil {
-                    Button("「底値メモ／AutoBackup」に戻す") { backup.useDefaultFolder() }
+                    Button("「底値メモ／Sokone_Automatic_Backups」に戻す") { backup.useDefaultFolder() }
                         .buttonStyle(.borderless)
                 }
             }
@@ -1758,7 +1758,7 @@ private struct AutomaticBackupRow: View {
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             guard plans.plan == .plus else { return }
             switch result {
-            case .success(let folder): backup.chooseFolder(folder)
+            case .success(let folder): Task { await backup.chooseFolder(folder) }
             case .failure: folderPickerFailed = true
             }
         }
@@ -2023,6 +2023,9 @@ private struct BackupImportRow: View {
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
     @Environment(RecordPlanStore.self) private var recordPlans
+    @Environment(AutomaticBackup.self) private var automaticBackup
+    @State private var automaticBackupList = AutomaticBackupList()
+    @State private var isRestoring = false
     @State private var localBackupList: LocalBackupList?
     @State private var pendingSelection: BackupSelection?
     @State private var deletionAlert: BackupDeletionAlert?
@@ -2030,7 +2033,7 @@ private struct BackupImportRow: View {
     @State private var result: ImportResult?
 
     private enum BackupSelection {
-        case localFile(URL)
+        case file(URL)
         case otherLocation
     }
 
@@ -2077,8 +2080,9 @@ private struct BackupImportRow: View {
     var body: some View {
         Button(action: showLocalBackups) {
             SettingsRowLabel(title: "バックアップを読み込む", systemImage: "square.and.arrow.down",
-                             note: "同じ記録は上書きし、無い記録は追加します")
+                             note: "同じ記録は上書きし、無い記録は追加します", busy: isRestoring)
         }
+        .disabled(isRestoring)
         .sheet(item: $localBackupList, onDismiss: openSelectedBackup) { list in
             localBackupPicker(list)
                 .opaqueSheetBackground()
@@ -2089,7 +2093,7 @@ private struct BackupImportRow: View {
             switch selection {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                restoreBackup(from: url)
+                Task { await restoreBackup(from: url) }
             case .failure(let error):
                 result = .init(title: "読み込めませんでした", message: error.localizedDescription)
             }
@@ -2122,6 +2126,14 @@ private struct BackupImportRow: View {
                 } header: {
                     panelHeading("このiPhone内 → 底値メモ → Backups")
                 }
+                // 自動バックアップはプレミアムの機能のため、一覧もプレミアムだけに表示する
+                if recordPlans.plan == .plus {
+                    Section {
+                        automaticBackupRows
+                    } header: {
+                        panelHeading("自動バックアップ（iCloud Drive）")
+                    }
+                }
                 Section {
                     Button("iCloud Driveなどから選ぶ") {
                         pendingSelection = .otherLocation
@@ -2130,6 +2142,9 @@ private struct BackupImportRow: View {
                 }
             }
             .sokoneListBackground()
+            .task(id: recordPlans.plan) {
+                if recordPlans.plan == .plus { await automaticBackupList.observe() }
+            }
             .navigationTitle("バックアップを選ぶ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2154,23 +2169,56 @@ private struct BackupImportRow: View {
         }
     }
 
+    @ViewBuilder
+    private var automaticBackupRows: some View {
+        switch automaticBackupList.state {
+        case .loading:
+            ProgressView("自動バックアップを確認中")
+        case .unavailable:
+            Text("iCloud Driveを使えません。iOSの設定でiCloudにサインインし、iCloud Driveと「底値メモ」をオンにしてください。")
+                .foregroundStyle(.secondary)
+        case .loaded(let entries):
+            if entries.isEmpty {
+                Text("自動バックアップはまだありません").foregroundStyle(.secondary)
+            }
+            ForEach(entries) { entry in
+                Button {
+                    pendingSelection = .file(entry.url)
+                    localBackupList = nil
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        backupDateText(entry.date)
+                        // 同じiCloudを使う複数の端末のファイルを見分けられるようにする
+                        Text(entry.owner == automaticBackup.sourceID ? "この端末で保存" : "別の端末で保存")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func backupDateText(_ date: Date) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            RecordDateText(date: date, monthDayFont: .body, secondaryFont: .footnote, monthDayColor: .accentColor)
+            Text(date, format: backupTimeFormat)
+                .font(.body)
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+
     private func localBackupRow(_ file: LocalBackupFile, canDelete: Bool) -> some View {
         HStack(spacing: 8) {
             Button {
-                pendingSelection = .localFile(file.url)
+                pendingSelection = .file(file.url)
                 localBackupList = nil
             } label: {
                 // 日時とファイル名の領域を読み込みボタンにする
                 VStack(alignment: .leading, spacing: 3) {
-                    if let modified = file.modified {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            RecordDateText(date: modified, monthDayFont: .body, secondaryFont: .footnote,
-                                           monthDayColor: .accentColor)
-                            Text(modified, format: backupTimeFormat)
-                                .font(.body)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
+                    if let modified = file.modified { backupDateText(modified) }
                     Text(verbatim: file.displayName).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2246,14 +2294,14 @@ private struct BackupImportRow: View {
         let selection = pendingSelection
         pendingSelection = nil
         switch selection {
-        case .localFile(let url): restoreBackup(from: url)
+        case .file(let url): Task { await restoreBackup(from: url) }
         case .otherLocation: isPresentingImporter = true
         case nil: break
         }
     }
 
     /// iCloud Drive などの外部ファイルも読めるよう、ファイル協調を通して一時領域へ写してから読む
-    private func readData(from url: URL) throws -> Data {
+    nonisolated private static func readData(from url: URL) throws -> Data {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let fileManager = FileManager.default
@@ -2269,7 +2317,11 @@ private struct BackupImportRow: View {
         return try Data(contentsOf: temporaryURL)
     }
 
-    private func restoreBackup(from url: URL) {
+    @MainActor
+    private func restoreBackup(from url: URL) async {
+        guard !isRestoring else { return }
+        isRestoring = true
+        defer { isRestoring = false }
         do {
             // 別の場所から選んだファイルも、拡張子とバックアップ形式を確認してから復元する
             let fileExtension = url.pathExtension.lowercased()
@@ -2277,8 +2329,10 @@ private struct BackupImportRow: View {
                 throw SokoneBackup.RestoreError.notBackup
             }
             // 価格記録は日付にかかわらず復元する
-            let backup = try SokoneBackup.decode(readData(from: url))
-            let stats = try backup.restore(in: modelContext, plan: recordPlans.plan)
+            // iCloudからのダウンロードを待つことがあるため、読み込みはメインスレッドの外で行う
+            let data = try await Task.detached(priority: .userInitiated) { try Self.readData(from: url) }.value
+            let backup = try SokoneBackup.decode(data)
+            let stats = try backup.restore(in: modelContext)
             let message = "商品 \(stats.productCount)件・店舗 \(stats.storeCount)件\n\n記録 \(stats.recordAdded + stats.recordUpdated)件（追加 \(stats.recordAdded)・上書き \(stats.recordUpdated)）"
             result = .init(title: "読み込みました", message: message)
         } catch {
