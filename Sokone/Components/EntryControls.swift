@@ -690,6 +690,36 @@ struct Chip: View {
     }
 }
 
+private struct HelpTextContent: View {
+    let text: LocalizedStringKey
+
+    var body: some View {
+        // シートとシート内のページで説明本文の文字と余白を揃える
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+    }
+}
+
+struct HelpTextPage: View {
+    let title: LocalizedStringKey
+    let text: LocalizedStringKey
+
+    var body: some View {
+        // 現在のシートの高さを使い、長い説明はスクロールで読む
+        ScrollView {
+            HelpTextContent(text: text)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(SokonePalette.canvas)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct HelpTextSheet: View {
     let text: LocalizedStringKey
     @Environment(\.dismiss) private var dismiss
@@ -704,7 +734,7 @@ struct HelpTextSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 0) {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.down")
                         .imageScale(.large)
@@ -713,16 +743,11 @@ struct HelpTextSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .padding(.vertical, -8)
+                .padding(.leading, 20)
+                .padding(.top, 8)
                 .accessibilityLabel("閉じる")
-
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HelpTextContent(text: text)
             }
-            .padding(20)
-            .padding(.top, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             // 外枠を除いた説明の高さを測り、Packlin と同じように短いシートで開く
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -731,7 +756,10 @@ struct HelpTextSheet: View {
                 if selectedDetent != .large { selectedDetent = fittedDetent }
             }
         }
+        .scrollBounceBehavior(.basedOnSize)
         .presentationDetents([fittedDetent, .large], selection: $selectedDetent)
+        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
         .opaqueSheetBackground()
     }
 }

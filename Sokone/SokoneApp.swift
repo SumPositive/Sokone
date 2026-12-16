@@ -133,6 +133,9 @@ struct SokoneApp: App {
                     .task(id: scenePhase) {
                         if scenePhase == .active { await removeExpiredLocationsIfDue(in: container) }
                     }
+                    .onChange(of: scenePhase) {
+                        if scenePhase == .background { saveBackupWhenLeaving(in: container) }
+                    }
                     .task(id: automaticBackupDestination) {
                         // プレミアムで自動バックアップがオンの間だけ、アプリの使用中に実行する
                         if automaticBackupDestination != nil {
@@ -149,6 +152,17 @@ struct SokoneApp: App {
     private func refreshToday() {
         let current = RecordDay.key(.now)
         if today != current { today = current }
+    }
+
+    // 店頭で入力してすぐ閉じても保存できるよう、iOSに短い実行時間を求めて書き出す
+    @MainActor
+    private func saveBackupWhenLeaving(in container: ModelContainer) {
+        guard recordPlans.plan == .plus, automaticBackup.isEnabled, !Self.isTakingScreenshots else { return }
+        let time = BackgroundTime()
+        Task {
+            await automaticBackup.saveWhenLeaving(in: container.mainContext)
+            time.end()
+        }
     }
 
     private var automaticBackupDestination: UUID? {
@@ -174,6 +188,24 @@ struct SokoneApp: App {
                 logger.error("古い位置情報を削除できませんでした: \(error.localizedDescription, privacy: .private)")
             }
         }
+    }
+}
+
+// アプリを離れた後の実行時間を、完了か期限切れのどちらかで一度だけ返す
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

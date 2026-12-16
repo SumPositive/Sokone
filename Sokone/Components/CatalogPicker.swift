@@ -28,7 +28,7 @@ struct CatalogSearchQuery {
     }
 }
 
-struct CatalogChoice: Identifiable {
+struct CatalogChoice: Identifiable, Hashable {
     let id: UUID
     let name: String
     let detail: String
@@ -64,6 +64,7 @@ struct CatalogPicker<Editor: View>: View {
     var selected: UUID?
     private let selectionNote: LocalizedStringKey?
     private let helpText: LocalizedStringKey?
+    private let isManagingInParent: Bool
     let onSelect: (UUID) -> Void
     let checkAddition: () throws -> Void
     let editor: (CatalogEditRequest) -> Editor
@@ -75,6 +76,7 @@ struct CatalogPicker<Editor: View>: View {
     @State private var search = ""
     @State private var additionLimit: CatalogRegistrationLimit?
     @State private var showingCountError = false
+    @State private var showingManagementHelp = false
     @State private var path: [Destination] = []
     @State private var sheetHeight = CatalogSheetHeight()
     private let addIconName = "plus.circle.fill"
@@ -82,7 +84,7 @@ struct CatalogPicker<Editor: View>: View {
     init(title: String, choices: [CatalogChoice], reloadChoices: @escaping () -> [CatalogChoice]?,
          fixedChoice: CatalogChoice? = nil,
          selected: UUID? = nil, selectionNote: LocalizedStringKey? = nil,
-         helpText: LocalizedStringKey? = nil,
+         helpText: LocalizedStringKey? = nil, isManagingInParent: Bool = false,
          onSelect: @escaping (UUID) -> Void,
          checkAddition: @escaping () throws -> Void,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
@@ -93,6 +95,7 @@ struct CatalogPicker<Editor: View>: View {
         self.selected = selected
         self.selectionNote = selectionNote
         self.helpText = helpText
+        self.isManagingInParent = isManagingInParent
         self.onSelect = onSelect
         self.checkAddition = checkAddition
         self.editor = editor
@@ -105,27 +108,35 @@ struct CatalogPicker<Editor: View>: View {
     private var keyword: String { searchKey(search) }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            pickerPage
-                .catalogLimitAlert("店舗登録の上限", limit: $additionLimit)
-                .alert("表示中の店舗数を確認できませんでした", isPresented: $showingCountError) {
-                    Button("OK", role: .cancel) {}
+        Group {
+            if isManagingInParent {
+                // 店舗の詳細とアーカイブも設定と同じナビゲーションで開く
+                destinationPage(.manage)
+                    .navigationDestination(for: Destination.self, destination: destinationPage)
+            } else {
+                NavigationStack(path: $path) {
+                    pickerPage
+                        .catalogLimitAlert("店舗登録の上限", limit: $additionLimit)
+                        .alert("表示中の店舗数を確認できませんでした", isPresented: $showingCountError) {
+                            Button("OK", role: .cancel) {}
+                        }
+                        .navigationDestination(for: Destination.self, destination: destinationPage)
                 }
-                .navigationDestination(for: Destination.self, destination: destinationPage)
+                .opaqueSheetBackground()
+                .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
+                .presentationDragIndicator(.visible)
+                .presentationContentInteraction(.scrolls)
+                .onChange(of: path.isEmpty) { _, atRoot in
+                    guard atRoot else { return }
+                    sheetHeight.returnToList(refit: !searchFocused)
+                }
+            }
         }
-        .opaqueSheetBackground()
-        .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
-        .presentationDragIndicator(.visible)
-        .presentationContentInteraction(.scrolls)
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             // 店舗や記録の保存があれば、シート内の遷移を保ったまま候補を更新する
             guard !CatalogChanges.inNotification(notification).intersection([.stores, .records]).isEmpty,
                   let updated = reloadChoices() else { return }
             choices = updated
-        }
-        .onChange(of: path.isEmpty) { _, atRoot in
-            guard atRoot else { return }
-            sheetHeight.returnToList(refit: !searchFocused)
         }
     }
 
@@ -193,10 +204,17 @@ struct CatalogPicker<Editor: View>: View {
     @ViewBuilder
     private func destinationPage(_ destination: Destination) -> some View {
         switch destination {
-        case .manage, .archive:
-            let archived = destination == .archive
-            destinationScroll(destination, title: archived ? "アーカイブ" : "店舗編集", showsEditIcon: !archived) {
-                managementList(archived: archived)
+        case .manage:
+            destinationScroll(destination, title: "店舗編集", showsEditIcon: true) {
+                managementList(archived: false)
+            }
+            // タグ編集と同じく、ヘルプを一覧と同じシート内で開く
+            .navigationDestination(isPresented: $showingManagementHelp) {
+                managementHelpPage
+            }
+        case .archive:
+            destinationScroll(destination, title: "アーカイブ") {
+                managementList(archived: true)
             }
         case .edit(let id):
             destinationScroll(destination, title: "店舗編集", showsEditIcon: true) {
@@ -211,13 +229,8 @@ struct CatalogPicker<Editor: View>: View {
                 editor(CatalogEditRequest(name: name, onSave: onSelect))
             }
         case .help:
-            destinationScroll(destination, title: "店舗の選び方") {
-                Text(helpText ?? "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-            }
+            HelpTextPage(title: "店舗の選び方",
+                         text: helpText ?? "検索欄に入力すると候補が絞られます\n\n一致する名前がなければ「追加」を押してください\n\n登録済みの情報は「編集」から変更できます")
         }
     }
 
@@ -227,7 +240,7 @@ struct CatalogPicker<Editor: View>: View {
         ScrollView {
             content()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if destination != .help, path.last == destination {
+                    if !isManagingInParent, path.last == destination {
                         sheetHeight.expandForEditing(ifNeededFor: height)
                     }
                 }
@@ -240,13 +253,36 @@ struct CatalogPicker<Editor: View>: View {
             if showsEditIcon {
                 // 店舗編集の見出しにタグ編集と同じアイコンを添える
                 ToolbarItem(placement: .principal) {
-                    Label(title, systemImage: "square.and.pencil")
-                        .labelStyle(.titleAndIcon)
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 4) {
+                        Label(title, systemImage: "square.and.pencil")
+                            .labelStyle(.titleAndIcon)
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        if destination == .manage {
+                            Button { showingManagementHelp = true } label: {
+                                Image(systemName: "questionmark.circle")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 32, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("店舗編集のヘルプ")
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private var managementHelpPage: some View {
+        HelpTextPage(title: "店舗編集のヘルプ", text: """
+            **店舗名の右の数字**
+            その店舗で価格を記録した商品の数です。同じ商品を何度記録しても、1商品として数えます。
+            店舗は商品数の多い順に並びます。アーカイブ一覧も同じ順です。
+
+            **店舗をアーカイブする**
+            店舗の編集画面で「アーカイブ」をオンにして保存すると、新しい記録の店舗候補から外れます。保存済みの記録には店舗名が残ります。候補に戻すには、店舗編集の末尾にある「アーカイブ」から店舗を開き、アーカイブをオフにして保存します。
+            """)
     }
 
     private func open(_ destination: Destination) {
@@ -339,9 +375,7 @@ struct CatalogPicker<Editor: View>: View {
                     .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             }
             ForEach(visibleChoices) { choice in
-                Button {
-                    open(.edit(choice.id))
-                } label: {
+                NavigationLink(value: Destination.edit(choice.id)) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(choice.name).foregroundStyle(.primary).oneLineName()
@@ -362,9 +396,7 @@ struct CatalogPicker<Editor: View>: View {
             }
             if !archived {
                 Divider()
-                Button {
-                    open(.archive)
-                } label: {
+                NavigationLink(value: Destination.archive) {
                     HStack {
                         Label("アーカイブ", systemImage: "archivebox")
                         Spacer()
@@ -456,30 +488,42 @@ struct CatalogCapsule: View {
     var minHeight: CGFloat = 44
     var style: Style = .standard
     var horizontalInset: CGFloat = 12
-    let action: () -> Void
+    var verticalInset: CGFloat = 6
+    var textFont: Font = .subheadline
+    var action: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
+    @ViewBuilder
     var body: some View {
+        if let action {
+            Button(action: action) {
+                capsule
+                    // 文字の幅は変えず、描画の外側までタップできるようにする
+                    .frame(minHeight: minHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            // 商品の概要でタグを表示するときも同じ外観を使う
+            capsule
+        }
+    }
+
+    private var capsule: some View {
         // タグはレモン色、店舗などの選択は空色で示す
         let colors = SokonePalette(colorScheme: colorScheme)
         let foreground: Color = selected ? (style == .lemon ? .primary : colors.skyText) : (muted ? .secondary : .primary)
         let fill = selected ? (style == .lemon ? colors.tagSelection : colors.skySelection) : colors.controlSurface
         let border = style == .lemon ? colors.tagBorder : colors.skyText
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline)
-                .oneLineName()
-                .foregroundStyle(foreground)
-                .padding(.horizontal, horizontalInset)
-                .padding(.vertical, 6)
-                .background(fill, in: Capsule())
-                .overlay { Capsule().strokeBorder(border.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }
-                // 文字の幅は変えず、描画の外側までタップできるようにする
-                .frame(minHeight: minHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        return Text(title)
+            .font(textFont)
+            .oneLineName()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, horizontalInset)
+            .padding(.vertical, verticalInset)
+            .background(fill, in: Capsule())
+            .overlay { Capsule().strokeBorder(border.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }
     }
 }

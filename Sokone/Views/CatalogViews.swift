@@ -3,6 +3,7 @@
 //  同名の候補を容量と住所で見分けられるようにする
 //
 
+import AVFoundation
 import Combine
 import CoreLocation
 import Observation
@@ -49,6 +50,18 @@ extension Store {
 }
 
 extension ModelContext {
+    // 店舗の選択と編集で、紐づく商品数が多い順の一覧を使う
+    func fetchCatalogStoreChoices() throws -> [CatalogChoice] {
+        let stores = try fetch(FetchDescriptor<Store>())
+        let records = try fetch(FetchDescriptor<PriceRecord>())
+        return Store.choicesByReferenceCount(stores, records: records, prioritizeProductCount: true)
+    }
+
+    // 店舗編集では一覧の表示用データから保存済みの店舗を引き直す
+    func fetchCatalogStore(id: UUID) throws -> Store? {
+        try fetch(FetchDescriptor<Store>(predicate: #Predicate { $0.id == id })).first
+    }
+
     // タグ候補は画面を開いたときや編集後に作り直す
     func fetchCatalogTags(including draftNames: [String]) throws -> [CatalogTag] {
         let products = try fetch(FetchDescriptor<Product>(sortBy: [SortDescriptor(\Product.name)]))
@@ -87,6 +100,18 @@ func catalogTags(_ products: [Product], including extraNames: [String] = []) -> 
 
 private enum TagFilter: Equatable {
     case all, untagged, tag(String)
+}
+
+private func namePrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
+    let order = lhs.name.localizedStandardCompare(rhs.name)
+    return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+}
+
+// 未設定の商品も含め、表示と順序の採番で同じ指定順を使う
+private func manualPrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
+    let left = lhs.manualOrder ?? Int.max
+    let right = rhs.manualOrder ?? Int.max
+    return left == right ? namePrecedes(lhs, rhs) : left < right
 }
 
 private struct CatalogTagPanel: View {
@@ -248,7 +273,7 @@ private struct CatalogTagPanel: View {
 struct CatalogHome: View {
     @Environment(RecordPlanStore.self) private var recordPlans
     private enum SortOrder: String, CaseIterable {
-        // 指定順とよく買うの設定を引き継ぎ、廃止した価格順は指定順に戻す
+        // 保存済みの並べ替えを引き継ぐため、指定順の保存値は旧名称を使う
         case manual = "よく見る"
         case purchases = "よく買う"
         case recordDay = "記録日"
@@ -285,12 +310,12 @@ struct CatalogHome: View {
     @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
-    // 価格記録は一覧の集計時だけ読み、記録の保存ごとに画面全体を作り直さない
-    @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
+    // 並べ替えの設定がなければ、購入回数の多い順で表示する
+    @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .purchases
     @AppStorage("catalogSortAscending") private var sortAscending = false
     @State private var catalogRows: [ProductRow] = []
     @State private var availableTags: [String] = []
-    // 新規商品の先頭表示は一覧の状態として管理し、指定順の番号には書き込まない
+    // 自動ソートでは追加直後だけ新規商品を先頭に出す
     @State private var newlyAddedProductIDs: [UUID] = []
     @State private var productEditMode: EditMode = .inactive
     @State private var reorderError = false
@@ -360,7 +385,7 @@ struct CatalogHome: View {
                     }
                 }
                 .sheet(isPresented: $showingSettings) {
-                    SettingsView().opaqueSheetBackground()
+                    SettingsView(onTagEdit: updateTagFilter).opaqueSheetBackground()
                 }
             }
             .clipped()
@@ -654,17 +679,6 @@ struct CatalogHome: View {
         return namePrecedes(products.0, products.1)
     }
 
-    private func namePrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
-        let order = lhs.name.localizedStandardCompare(rhs.name)
-        return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
-    }
-
-    private func manualPrecedes(_ lhs: Product, _ rhs: Product) -> Bool {
-        let left = lhs.manualOrder ?? Int.max
-        let right = rhs.manualOrder ?? Int.max
-        return left == right ? namePrecedes(lhs, rhs) : left < right
-    }
-
     private func toggleProductEditMode() {
         searchFocused = false
         withAnimation { productEditMode = productEditMode.isEditing ? .inactive : .active }
@@ -782,9 +796,11 @@ struct CatalogHome: View {
 
     private func showNewProductFirst(_ product: Product) {
         // 検索を解除すると、追加された商品と既存の商品を同じ一覧で確認できる
-        newlyAddedProductIDs.append(product.id)
-        catalogRows = sortedRows(catalogRows, products: products)
         search = ""
+        if sortOrder != .manual {
+            newlyAddedProductIDs.append(product.id)
+            catalogRows = sortedRows(catalogRows, products: products)
+        }
     }
 
     private func purchaseEditor(for product: Product) -> some View {
@@ -896,12 +912,43 @@ struct ProductEditor: View {
         (1...Self.nameLimit).contains(clean(name).count) && !hasDuplicateName
     }
 
+    private var tagHelpText: LocalizedStringKey {
+        """
+        **既存のタグを付ける**
+        タグ名をタップすると選択でき、もう一度タップすると外せます。一つの商品に複数のタグを付けられます。選び終えたら商品編集画面の「保存」をタップします。
+
+        **新しいタグを登録して付ける**
+        「探して無ければ追加」の右にある「＋」をタップし、16文字以内のタグ名を入力して保存します。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
+        """
+    }
+
+    private var archiveHelpText: LocalizedStringKey {
+        """
+        **アーカイブとは**
+        しばらく買わない商品を通常の商品欄から外し、表示中の枠を空けられます。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
+
+        **検索候補に戻すには**
+        「アーカイブ（非表示）」から商品を開き、「アーカイブ（非表示にする）」をオフにして保存してください。上限に達している場合は、表示中の別の商品を先にアーカイブしてください。
+        """
+    }
+
     var body: some View {
         Group {
             if isPushed {
                 editorForm
+                    .sheet(isPresented: $showingTagHelp) { HelpTextSheet(text: tagHelpText) }
+                    .sheet(isPresented: $showingArchiveHelp) { HelpTextSheet(text: archiveHelpText) }
             } else {
-                NavigationStack { editorForm }
+                // 商品の追加・編集シートでは入力内容を保ったままヘルプに進む
+                NavigationStack {
+                    editorForm
+                        .navigationDestination(isPresented: $showingTagHelp) {
+                            HelpTextPage(title: "タグ登録のヘルプ", text: tagHelpText)
+                        }
+                        .navigationDestination(isPresented: $showingArchiveHelp) {
+                            HelpTextPage(title: "アーカイブのヘルプ", text: archiveHelpText)
+                        }
+                }
             }
         }
         .task {
@@ -918,24 +965,6 @@ struct ProductEditor: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             if !CatalogChanges.inNotification(notification).intersection([.products, .tags]).isEmpty { refreshTagChoices() }
-        }
-        .sheet(isPresented: $showingTagHelp) {
-            HelpTextSheet(text: """
-                **既存のタグを付ける**
-                タグ名をタップすると選択でき、もう一度タップすると外せます。一つの商品に複数のタグを付けられます。選び終えたら商品編集画面の「保存」をタップします。
-
-                **新しいタグを登録して付ける**
-                「探して無ければ追加」の右にある「＋」をタップし、16文字以内のタグ名を入力して保存します。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
-                """)
-        }
-        .sheet(isPresented: $showingArchiveHelp) {
-            HelpTextSheet(text: """
-                **アーカイブとは**
-                しばらく買わない商品を通常の商品欄から外し、表示中の枠を空けられます。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
-
-                **検索候補に戻すには**
-                「アーカイブ（非表示）」から商品を開き、「アーカイブ（非表示にする）」をオフにして保存してください。上限に達している場合は、表示中の別の商品を先にアーカイブしてください。
-                """)
         }
         .sheet(isPresented: $showingTagManagement) {
             TagManagementSheet(draftNames: $newTagNames) { edit in
@@ -1204,7 +1233,9 @@ struct ProductEditor: View {
                 item.memo = savedMemo.isEmpty ? nil : savedMemo
                 item.tags = tags
                 item.archived = archived
-                if product == nil { context.insert(item) }
+                if product == nil {
+                    try insertAtStartOfManualOrder(item, mutation: &mutation)
+                }
             }
             onSave(item)
             dismiss()
@@ -1214,6 +1245,23 @@ struct ProductEditor: View {
         } catch {
             self.error = "商品を保存できませんでした"
         }
+    }
+
+    private func insertAtStartOfManualOrder(_ item: Product, mutation: inout CatalogMutation) throws {
+        let existing = try context.fetch(FetchDescriptor<Product>())
+        let firstOrder = existing.compactMap(\.manualOrder).min() ?? 0
+
+        // 保存済みの順序値の手前に採番し、値を引けない場合だけ既存の並びを振り直す
+        if firstOrder == Int.min {
+            for (index, product) in existing.sorted(by: manualPrecedes).enumerated() {
+                mutation.preserve(product, \.manualOrder)
+                product.manualOrder = index
+            }
+            item.manualOrder = -1
+        } else {
+            item.manualOrder = firstOrder - 1
+        }
+        context.insert(item)
     }
 }
 
@@ -1373,6 +1421,11 @@ struct StoreEditor: View {
             guard !Task.isCancelled, focusedField == nil else { return }
             focusedField = .name
         }
+        .navigationDestination(isPresented: $showingArchiveHelp) {
+            // 店舗の編集中の内容を保持し、同じシート内で説明を開く
+            HelpTextPage(title: "アーカイブのヘルプ",
+                         text: "アーカイブすると新しい記録の店舗候補から外れます。保存済みの記録には店舗名が残ります。候補に戻すには、アーカイブをオフにして保存します。")
+        }
         .catalogLimitAlert(store == nil ? "店舗登録の上限" : "アーカイブを解除できません",
                            limit: $registrationLimit, forUnarchiving: store != nil)
         .toolbar {
@@ -1429,29 +1482,18 @@ struct StoreEditor: View {
     }
 
     private var archiveRow: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(Self.archiveTitle).oneLineName().accessibilityHidden(true)
-                panelHelpButton("アーカイブのヘルプ") {
-                    focusedField = nil
-                    showingArchiveHelp.toggle()
-                }
-                .accessibilityValue(showingArchiveHelp ? Text("展開中") : Text("折りたたみ中"))
-                Spacer(minLength: 0)
-                Toggle(Self.archiveTitle, isOn: archiveSelection)
-                    .labelsHidden()
-                    .fixedSize(horizontal: true, vertical: false)
+        HStack(spacing: 6) {
+            Text(Self.archiveTitle).oneLineName().accessibilityHidden(true)
+            panelHelpButton("アーカイブのヘルプ") {
+                focusedField = nil
+                showingArchiveHelp = true
             }
-            .frame(minHeight: 48)
-            if showingArchiveHelp {
-                // 編集中の入力を保ったまま、スイッチの下で説明を読めるようにする
-                Text("アーカイブすると新しい記録の店舗候補から外れます。保存済みの記録には店舗名が残ります。候補に戻すには、アーカイブをオフにして保存します。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 12)
-            }
+            Spacer(minLength: 0)
+            Toggle(Self.archiveTitle, isOn: archiveSelection)
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
         }
+        .frame(minHeight: 48)
     }
 
     private var archiveSelection: Binding<Bool> {
@@ -1538,7 +1580,16 @@ private let guideURLString = "https://docs.azukid.com/jp/sumpo/Sokone/sokone.htm
 
 /// 設定画面。バックアップの書き出し・読み込みと、アプリの情報をまとめる
 private struct SettingsView: View {
+    private enum Page: Hashable {
+        case plans
+        case tags
+        case stores([CatalogChoice])
+    }
+
+    let onTagEdit: (ProductTagEdit) -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RecordPlanStore.self) private var plans
@@ -1546,7 +1597,10 @@ private struct SettingsView: View {
     @AppStorage(RecordListBatch.Size.debugPreferenceKey) private var recordListPageSize: RecordListBatch.Size = .standard
     #endif
     @State private var locationAuthorization: CLAuthorizationStatus = .notDetermined
+    @State private var cameraAuthorization: AVAuthorizationStatus = .notDetermined
     @State private var showingBackupHelp = false
+    @State private var path = NavigationPath()
+    @State private var showingStoreLoadError = false
 
     // iOSが返す位置情報の許可状態を設定ボタンの下段に表示する
     private var locationAuthorizationNote: LocalizedStringKey {
@@ -1560,6 +1614,17 @@ private struct SettingsView: View {
         }
     }
 
+    // 撮影時と同じカメラ権限の現在値を表示する
+    private var cameraAuthorizationNote: LocalizedStringKey {
+        switch cameraAuthorization {
+        case .notDetermined: "現在の許可：確認が必要"
+        case .restricted: "現在の許可：制限あり"
+        case .denied: "現在の許可：なし"
+        case .authorized: "現在の許可：許可済み"
+        @unknown default: "現在の許可：確認できません"
+        }
+    }
+
     private var versionLine: String? {
         // 表示用バージョンとビルド番号をドットでつなぐ
         let info = Bundle.main.infoDictionary
@@ -1569,35 +1634,39 @@ private struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
                 Section {
-                    Button {
-                        // 位置情報の許可はiOSのアプリ設定から変更する
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    } label: {
-                        // 右端の矢印で、iOSのアプリ設定に移動することを示す
-                        HStack(spacing: 8) {
-                            SettingsRowLabel(title: "位置情報取得の許可", systemImage: "location",
-                                             note: locationAuthorizationNote, detail: "店舗の自動選択に使用します")
-                            Image(systemName: "chevron.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityHint("iOSのアプリ設定を開きます")
-                }
-                Section {
-                    // 利用プランと購入の復元を同じ画面にまとめる
-                    NavigationLink {
-                        RecordPlanSettings()
-                    } label: {
+                    // 利用プランと購入の復元を設定の先頭に置く
+                    NavigationLink(value: Page.plans) {
                         SettingsRowLabel(title: "利用プラン・購入の復元", systemImage: "star")
                     }
                 } header: {
                     panelHeading("プランと購入")
+                }
+                Section {
+                    // 編集一覧は設定と同じシート内で開く
+                    NavigationLink(value: Page.tags) {
+                        SettingsRowLabel(title: "タグ編集", systemImage: "tag")
+                    }
+                    Button(action: openStoreManagement) {
+                        forwardRow("店舗編集", systemImage: "storefront")
+                    }
+                } header: {
+                    panelHeading("データ管理")
+                }
+                Section {
+                    Button(action: openAppSettings) {
+                        forwardRow("位置情報の許可", systemImage: "location",
+                                   note: locationAuthorizationNote, detail: "店舗の自動選択に使用します")
+                    }
+                    .accessibilityHint("iOSのアプリ設定を開きます")
+                    Button(action: manageCameraAuthorization) {
+                        forwardRow("カメラの許可", systemImage: "camera",
+                                   note: cameraAuthorizationNote, detail: "記録に添付する写真の撮影に使用します")
+                    }
+                } header: {
+                    panelHeading("アクセス許可")
                 }
                 Section {
                     if plans.plan == .plus { AutomaticBackupRow() }
@@ -1646,9 +1715,23 @@ private struct SettingsView: View {
             .sokoneListBackground()
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showingBackupHelp) {
-                // 圧縮のタイミングと、読み込みで戻る範囲を案内する
-                HelpTextSheet(text: """
+            .navigationDestination(for: Page.self) { page in
+                // 編集一覧とその詳細を同じナビゲーション履歴に積む
+                switch page {
+                case .plans:
+                    RecordPlanSettings()
+                case .tags:
+                    TagManagementSheet(draftNames: .constant([]), isPushed: true, onEdit: onTagEdit)
+                case .stores(let choices):
+                    storeManagementPage(choices: choices)
+                }
+            }
+            .alert("店舗一覧を読み込めませんでした", isPresented: $showingStoreLoadError) {
+                Button("OK", role: .cancel) {}
+            }
+            .navigationDestination(isPresented: $showingBackupHelp) {
+                // 設定と同じシートで、圧縮と復元の手順を案内する
+                HelpTextPage(title: "バックアップのヘルプ", text: """
                     **バックアップと圧縮**
                     「記録を圧縮する」をオンにして書き出すと、すべての記録のバックアップが成功したあとに、端末の古い記録を整理します。残す件数はスイッチの下に表示されます。
 
@@ -1661,12 +1744,65 @@ private struct SettingsView: View {
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 // シートを開いた時と、iOSの設定から戻った時に許可状態を読み直す
-                if phase == .active { locationAuthorization = CLLocationManager().authorizationStatus }
+                if phase == .active {
+                    locationAuthorization = CLLocationManager().authorizationStatus
+                    cameraAuthorization = AVCaptureDevice.authorizationStatus(for: .video)
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
                 }
+            }
+        }
+    }
+
+    private func forwardRow(_ title: LocalizedStringKey, systemImage: String,
+                            note: LocalizedStringKey? = nil, detail: LocalizedStringKey? = nil) -> some View {
+        HStack(spacing: 8) {
+            SettingsRowLabel(title: title, systemImage: systemImage, note: note, detail: detail)
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func openAppSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    }
+
+    private func manageCameraAuthorization() {
+        // 初回は許可を尋ね、以降はiOSのアプリ設定で変更する
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined else {
+            openAppSettings()
+            return
+        }
+        Task {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+            cameraAuthorization = AVCaptureDevice.authorizationStatus(for: .video)
+        }
+    }
+
+    private func openStoreManagement() {
+        // 表示前に一覧を取得し、初回から店舗を表示する
+        do {
+            path.append(Page.stores(try context.fetchCatalogStoreChoices()))
+        } catch {
+            showingStoreLoadError = true
+        }
+    }
+
+    private func storeManagementPage(choices: [CatalogChoice]) -> some View {
+        CatalogPicker(title: "店舗", choices: choices, reloadChoices: { try? context.fetchCatalogStoreChoices() },
+                      isManagingInParent: true, onSelect: { _ in }, checkAddition: {
+            try CatalogRegistrationKind.store.requireSlot(in: context, plan: plans.plan)
+        }) { request in
+            if let choice = request.choice, let store = try? context.fetchCatalogStore(id: choice.id) {
+                StoreEditor(store: store)
+            } else {
+                Text("店舗が見つかりません").foregroundStyle(.secondary)
             }
         }
     }
@@ -1878,7 +2014,9 @@ struct BackupExportRow: View {
             Button("別の保存先を選ぶ") { startExport(keeping: nil, choosingDestination: true) }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("このiPhone内の「底値メモ → Backups」に保存できます。")
+            Text(UIDevice.current.userInterfaceIdiom == .pad
+                 ? "このiPad内の「底値メモ → Backups」に保存できます。"
+                 : "このiPhone内の「底値メモ → Backups」に保存できます。")
         }
         .alert("バックアップ後に記録を圧縮しますか？", isPresented: $confirmingCompression,
                presenting: compressionPlan) { plan in
@@ -2028,13 +2166,20 @@ private struct BackupImportRow: View {
     @State private var isRestoring = false
     @State private var localBackupList: LocalBackupList?
     @State private var pendingSelection: BackupSelection?
+    @State private var restoreCandidate: RestoreCandidate?
     @State private var deletionAlert: BackupDeletionAlert?
     @State private var isPresentingImporter = false
     @State private var result: ImportResult?
 
     private enum BackupSelection {
-        case file(URL)
+        case file(RestoreCandidate)
         case otherLocation
+    }
+
+    // 上書きの確認に、選んだファイルの日時か名前を表示する
+    private struct RestoreCandidate {
+        let url: URL
+        let name: String
     }
 
     // Observationが生成する拡張から参照できるよう、同じファイル内に公開する
@@ -2093,10 +2238,19 @@ private struct BackupImportRow: View {
             switch selection {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                Task { await restoreBackup(from: url) }
+                restoreCandidate = RestoreCandidate(url: url, name: url.lastPathComponent)
             case .failure(let error):
                 result = .init(title: "読み込めませんでした", message: error.localizedDescription)
             }
+        }
+        // 今の内容を上書きするため、どこから選んだファイルでも確認してから読み込む
+        .alert("このバックアップを読み込みますか？",
+               isPresented: Binding(get: { restoreCandidate != nil }, set: { if !$0 { restoreCandidate = nil } }),
+               presenting: restoreCandidate) { candidate in
+            Button("読み込む") { Task { await restoreBackup(from: candidate.url) } }
+            Button("キャンセル", role: .cancel) {}
+        } message: { candidate in
+            Text("\(candidate.name)\n\n同じ商品・店舗・記録は、バックアップの内容で上書きします。この操作は取り消せません。")
         }
         .alert(item: $result) { result in
             Alert(title: Text(result.title), message: Text(result.message), dismissButton: .default(Text("OK")))
@@ -2124,7 +2278,8 @@ private struct BackupImportRow: View {
                         Text(verbatim: error.localizedDescription).foregroundStyle(.secondary)
                     }
                 } header: {
-                    panelHeading("このiPhone内 → 底値メモ → Backups")
+                    panelHeading(UIDevice.current.userInterfaceIdiom == .pad
+                                 ? "このiPad内 → 底値メモ → Backups" : "このiPhone内 → 底値メモ → Backups")
                 }
                 // 自動バックアップはプレミアムの機能のため、一覧もプレミアムだけに表示する
                 if recordPlans.plan == .plus {
@@ -2183,7 +2338,7 @@ private struct BackupImportRow: View {
             }
             ForEach(entries) { entry in
                 Button {
-                    pendingSelection = .file(entry.url)
+                    pendingSelection = .file(RestoreCandidate(url: entry.url, name: backupDateName(entry.date)))
                     localBackupList = nil
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
@@ -2201,6 +2356,10 @@ private struct BackupImportRow: View {
         }
     }
 
+    private func backupDateName(_ date: Date) -> String {
+        "\(RecordDateText(date: date).plainText) \(date.formatted(backupTimeFormat))"
+    }
+
     private func backupDateText(_ date: Date) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             RecordDateText(date: date, monthDayFont: .body, secondaryFont: .footnote, monthDayColor: .accentColor)
@@ -2213,7 +2372,8 @@ private struct BackupImportRow: View {
     private func localBackupRow(_ file: LocalBackupFile, canDelete: Bool) -> some View {
         HStack(spacing: 8) {
             Button {
-                pendingSelection = .file(file.url)
+                pendingSelection = .file(RestoreCandidate(
+                    url: file.url, name: file.modified.map(backupDateName) ?? file.displayName))
                 localBackupList = nil
             } label: {
                 // 日時とファイル名の領域を読み込みボタンにする
@@ -2294,7 +2454,7 @@ private struct BackupImportRow: View {
         let selection = pendingSelection
         pendingSelection = nil
         switch selection {
-        case .file(let url): Task { await restoreBackup(from: url) }
+        case .file(let candidate): restoreCandidate = candidate
         case .otherLocation: isPresentingImporter = true
         case nil: break
         }

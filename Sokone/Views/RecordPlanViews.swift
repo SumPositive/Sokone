@@ -144,9 +144,15 @@ struct RecordPlanSettings: View {
 
     private enum Anchor { case planOptions }
 
-    private enum Help: Identifiable {
+    private enum Help: Hashable {
         case limits, restore
-        var id: Self { self }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .limits: "件数と上限のヘルプ"
+            case .restore: "購入の復元のヘルプ"
+            }
+        }
 
         var text: LocalizedStringKey {
             switch self {
@@ -236,8 +242,9 @@ struct RecordPlanSettings: View {
             if CatalogChanges.inNotification(notification).contains(.records) { refreshRecordCount() }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $help) { topic in
-            HelpTextSheet(text: topic.text)
+        // 設定のシート内で説明を開き、戻ると利用プランを表示する
+        .navigationDestination(item: $help) { topic in
+            HelpTextPage(title: topic.title, text: topic.text)
         }
         .alert("利用プラン", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) { notice = nil }

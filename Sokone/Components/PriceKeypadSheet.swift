@@ -378,7 +378,7 @@ private struct PriceKeypadSheet: View {
                 }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 2) {
-                        Text("今日の価格")
+                        Text(title)
                             .font(.headline)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
@@ -396,24 +396,28 @@ private struct PriceKeypadSheet: View {
                     }
                 }
             }
+            .navigationDestination(isPresented: $showingHelp) {
+                // 戻っても同じ入力値と選択欄を使う
+                HelpTextPage(title: "価格入力のヘルプ", text: helpText)
+            }
         }
         .interactiveDismissDisabled(confirmableInput == nil)
         .onChange(of: confirmableInput, initial: true) { _, draft in onDraftChange(draft) }
         // 背後の画面を透過させず、入力欄と数値を読みやすくする
         .opaqueSheetBackground()
-        .sheet(isPresented: $showingHelp) {
-            // ヘルプを閉じたあとも、入力値と選択中の欄を維持する
-            HelpTextSheet(text: """
-                **入力手順**
-                表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。実質価格で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
+    }
 
-                **計算順**
-                値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
+    private var helpText: LocalizedStringKey {
+        """
+        **入力手順**
+        表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。実質価格で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
 
-                **店舗とレシートで確認**
-                計算順は店舗や値引きの条件によって異なります。値札や値引きの案内を確認し、順番が分からない場合は店舗にお問い合わせください。表示する支払額は目安です。実際の支払額はレジまたはサービス窓口で確認してください。会計後はレシートでもご確認ください。
-                """)
-        }
+        **計算順**
+        値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
+
+        **店舗とレシートで確認**
+        計算順は店舗や値引きの条件によって異なります。値札や値引きの案内を確認し、順番が分からない場合は店舗にお問い合わせください。表示する支払額は目安です。実際の支払額はレジまたはサービス窓口で確認してください。会計後はレシートでもご確認ください。
+        """
     }
 
     private func rowHeight(in availableHeight: CGFloat) -> CGFloat {
@@ -788,7 +792,8 @@ private struct PriceKeypadSheet: View {
     private func setTaxBasis(_ basis: TaxBasis) {
         startAutomaticEntry()
         draft.tax = basis
-        select(.price)
+        // 表示価格の入力中は、税区分を切り替えても次の数字を追加入力できるようにする
+        if selected != .price { select(.price) }
     }
 
     private func select(_ field: Field) {

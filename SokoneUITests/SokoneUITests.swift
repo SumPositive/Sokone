@@ -39,6 +39,44 @@ final class SokoneUITests: XCTestCase {
     }
 
     @MainActor
+    func testChangingTaxBasisKeepsAppendingToDisplayedPrice() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-SOKONE_SCREENSHOTS", "-AppleLocale", "ja_JP",
+                                "-recordPlan.debugPreview", "plus", "-priceKeypadTaxBasis", "税抜"]
+        app.launch()
+
+        let coffee = app.buttons["☕️コーヒー粉の価格の推移"]
+        XCTAssertTrue(coffee.waitForExistence(timeout: 15))
+        coffee.tap()
+        app.buttons["今日の価格を記録する"].tap()
+
+        let amount = app.buttons["表示価格"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 15))
+        let taxOptions = app.segmentedControls.firstMatch
+        let included = taxOptions.buttons["税込"]
+        let excluded = taxOptions.buttons["税抜"]
+        XCTAssertTrue(excluded.waitForExistence(timeout: 5))
+        XCTAssertTrue(excluded.isSelected)
+
+        // 税込に切り替えたあとも、入力済みの整数に数字を続けて入力する
+        app.buttons["1"].tap()
+        app.buttons["2"].tap()
+        included.tap()
+        XCTAssertTrue(included.isSelected)
+        app.buttons["3"].tap()
+        XCTAssertEqual(amount.value as? String, "123円")
+
+        // 税抜に戻したあとも、小数の続きが入力できる
+        app.buttons["小数点"].tap()
+        app.buttons["4"].tap()
+        excluded.tap()
+        XCTAssertTrue(excluded.isSelected)
+        app.buttons["5"].tap()
+        XCTAssertEqual(amount.value as? String, "123.45円")
+    }
+
+    @MainActor
     func testTakeScreenshots() {
         continueAfterFailure = false
         let app = XCUIApplication()

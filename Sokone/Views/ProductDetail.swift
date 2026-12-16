@@ -572,29 +572,7 @@ struct PurchasePriceHistory: View {
         let orderedRows = sortedRows(in: history)
         List {
             Section {
-                // 商品名とメモを含む行全体を、商品編集を開くボタンにする
-                Button(action: onEditProduct) {
-                    HStack(spacing: 8) {
-                        ProductSummary(name: product.name, memo: product.memo)
-                            .foregroundStyle(Color(uiColor: .label))
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.and.pencil")
-                                .font(.footnote)
-                                .foregroundStyle(Color.accentColor)
-                            Image(systemName: "chevron.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                        .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                // 商品名にボタンのアクセント色を適用せず、編集アイコンだけを青色にする
-                .buttonStyle(.plain)
-                .accessibilityLabel("商品を編集")
-                .accessibilityValue(Text(verbatim: [product.name, product.memo].compactMap { $0 }.joined(separator: "、")))
+                productEditRow
                 if !product.archived {
                     // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
                     Button(action: onAddRecord) {
@@ -673,6 +651,46 @@ struct PurchasePriceHistory: View {
         .navigationTitle("価格の推移")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+
+    private var productEditRow: some View {
+        let tags = product.tags
+        let tagSummary = tags.isEmpty ? nil : String(localized: "タグ \(tags.joined(separator: "、"))")
+        let summary = [product.name, product.memo, tagSummary].compactMap { $0 }.joined(separator: "、")
+
+        // タグを含む商品欄全体から商品編集を開く
+        return Button(action: onEditProduct) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    ProductSummary(name: product.name, memo: product.memo)
+                        .foregroundStyle(Color(uiColor: .label))
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.footnote)
+                            .foregroundStyle(Color.accentColor)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .accessibilityHidden(true)
+                }
+                if !tags.isEmpty {
+                    // 概要ではタグを小さく表示し、メモのすぐ下に揃える
+                    AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: 3, alignment: .leading) {
+                        ForEach(tags.indices, id: \.self) { index in
+                            CatalogCapsule(title: tags[index], selected: false, style: .lemon,
+                                           horizontalInset: 7, verticalInset: 3, textFont: .footnote)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("商品を編集")
+        .accessibilityValue(Text(verbatim: summary))
     }
 
     private var recordCountLabel: LocalizedStringKey {

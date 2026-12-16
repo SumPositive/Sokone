@@ -113,18 +113,23 @@ final class AutomaticBackup {
         try? await Task.sleep(for: .seconds(2))
         while !Task.isCancelled, plans.plan == .plus, isEnabled {
             // 前の保存先への書き込みや編集と重なって見送ったときは、短い間隔で試し直す
-            let postponed = await saveIfDue(in: context)
+            let postponed = await saveIfDue(in: context, since: lastCheckedAt)
             try? await Task.sleep(for: .seconds(postponed ? 5 : 60 * 60))
         }
     }
 
+    // アプリを離れるときに、起動時の確認より後に入力した記録を保存する
+    func saveWhenLeaving(in context: ModelContext) async {
+        _ = await saveIfDue(in: context, since: lastSavedAt)
+    }
+
     // ほかの処理と重なって保存を見送った場合だけtrueを返す
-    private func saveIfDue(in context: ModelContext) async -> Bool {
+    private func saveIfDue(in context: ModelContext, since last: Date?) async -> Bool {
         guard isEnabled else { return false }
         let bookmark = self.bookmark
         let version = destinationVersion
         let now = Date.now
-        if let lastCheckedAt, now < lastCheckedAt.addingTimeInterval(Self.interval), lastCheckedAt <= now { return false }
+        if let last, now < last.addingTimeInterval(Self.interval), last <= now { return false }
         guard !context.hasChanges, !isSaving else { return true }
 
         isSaving = true

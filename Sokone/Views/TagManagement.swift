@@ -144,80 +144,97 @@ struct TagManagementSheet: View {
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \ProductTag.name) private var registeredTags: [ProductTag]
     @Binding var draftNames: [String]
+    var isPushed = false
     var onEdit: (ProductTagEdit) -> Void = { _ in }
 
     private enum Page: Hashable {
         case edit(String)
-        case help
     }
 
     @State private var path: [Page] = []
+    @State private var showingHelp = false
     @State private var sheetHeight = CatalogSheetHeight()
     @State private var tags: [CatalogTag] = []
 
     var body: some View {
-        let tags = tags
-        NavigationStack(path: $path) {
-            ScrollView {
-                tagList(tags)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        sheetHeight.listHeight = height
-                        if path.isEmpty { sheetHeight.fitList() }
-                    }
-            }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                if path.isEmpty { sheetHeight.measureListViewport(size) }
-            }
-            .navigationTitle("タグ編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
+        Group {
+            if isPushed {
+                // 設定のナビゲーションを使い、標準の戻るボタンで設定へ戻る
+                managementPage
+            } else {
+                NavigationStack(path: $path) {
+                    managementPage
                 }
-                ToolbarItem(placement: .principal) {
-                    // 商品編集と同じアイコンをタイトルの左に置き、右にヘルプを置く
-                    HStack(spacing: 4) {
-                        Label("タグ編集", systemImage: "square.and.pencil")
-                            .labelStyle(.titleAndIcon)
-                            .font(.headline)
-                            .accessibilityAddTraits(.isHeader)
-                        Button { path.append(.help) } label: {
-                            Image(systemName: "questionmark.circle")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 32, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("タグ編集のヘルプ")
+                .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
+                .opaqueSheetBackground()
+                .presentationDragIndicator(.visible)
+                .presentationContentInteraction(.scrolls)
+                .onChange(of: path) { _, pages in
+                    // 詳細にはミドルの高さを確保し、一覧に戻れば実測した高さに戻す
+                    if pages.isEmpty {
+                        sheetHeight.returnToList()
+                    } else if case .edit? = pages.last {
+                        sheetHeight.expandForEditing()
                     }
-                }
-            }
-            .navigationDestination(for: Page.self) { page in
-                switch page {
-                case .edit(let name):
-                    TagNameEditor(name: name, productCount: productsUsing(name).count,
-                                  onSave: { try renameTag(name, to: $0) }, onDelete: { try deleteTag(name) })
-                case .help:
-                    helpPage
                 }
             }
         }
-        .presentationDetents([sheetHeight.compactDetent, .large], selection: $sheetHeight.selection)
-        .opaqueSheetBackground()
-        .presentationDragIndicator(.visible)
-        .presentationContentInteraction(.scrolls)
         .onAppear(perform: refreshTags)
         .onChange(of: draftNames) { refreshTags() }
         .onReceive(NotificationCenter.default.publisher(for: CatalogChanges.didSave, object: context).receive(on: RunLoop.main)) { notification in
             if !CatalogChanges.inNotification(notification).intersection([.products, .tags]).isEmpty { refreshTags() }
         }
-        .onChange(of: path) { _, pages in
-            // 詳細の入力欄にはミドルの高さを確保し、一覧に戻れば実測した高さに戻す
-            if pages.isEmpty {
-                sheetHeight.returnToList()
-            } else if case .edit? = pages.last {
-                sheetHeight.expandForEditing()
+    }
+
+    private var managementPage: some View {
+        ScrollView {
+            tagList(tags)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    guard !isPushed else { return }
+                    sheetHeight.listHeight = height
+                    if path.isEmpty { sheetHeight.fitList() }
+                }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            if !isPushed, path.isEmpty { sheetHeight.measureListViewport(size) }
+        }
+        .background(SokonePalette.canvas)
+        .navigationTitle("タグ編集")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !isPushed {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly) }
+                }
             }
+            ToolbarItem(placement: .principal) {
+                // 商品編集と同じアイコンをタイトルの左に置き、右にヘルプを置く
+                HStack(spacing: 4) {
+                    Label("タグ編集", systemImage: "square.and.pencil")
+                        .labelStyle(.titleAndIcon)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    // タイトルのボタンはタグ行の編集と分け、ヘルプを直接開く
+                    Button { showingHelp = true } label: {
+                        Image(systemName: "questionmark.circle")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("タグ編集のヘルプ")
+                }
+            }
+        }
+        .navigationDestination(for: Page.self) { page in
+            switch page {
+            case .edit(let name):
+                TagNameEditor(name: name, productCount: productsUsing(name).count,
+                              onSave: { try renameTag(name, to: $0) }, onDelete: { try deleteTag(name) })
+            }
+        }
+        .navigationDestination(isPresented: $showingHelp) {
+            helpPage
         }
     }
 
@@ -270,24 +287,16 @@ struct TagManagementSheet: View {
     }
 
     private var helpPage: some View {
-        ScrollView {
-            Text("""
-                **タグ名の右の数字**
-                そのタグが付いている商品の件数です。アーカイブ済みの商品も含め、件数が多い順に並べています。
+        HelpTextPage(title: "タグ編集のヘルプ", text: """
+            **タグ名の右の数字**
+            そのタグが付いている商品の件数です。アーカイブ済みの商品も含め、件数が多い順に並べています。
 
-                **タグを変更・削除する**
-                一覧でタグをタップすると名前の変更や削除ができます。削除すると、商品からもそのタグが外れます。
+            **タグを変更・削除する**
+            一覧でタグをタップすると名前の変更や削除ができます。削除すると、商品からもそのタグが外れます。
 
-                **タグを追加する**
-                商品編集のタグ欄で「＋」をタップし、タグ名を入力して保存します。商品編集画面でも「保存」をタップすると登録されます。
-                """)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-        }
-        .navigationTitle("タグ編集のヘルプ")
-        .navigationBarTitleDisplayMode(.inline)
+            **タグを追加する**
+            商品編集のタグ欄で「＋」をタップし、タグ名を入力して保存します。商品編集画面でも「保存」をタップすると登録されます。
+            """)
     }
 
     private func renameTag(_ oldName: String, to newName: String) throws {

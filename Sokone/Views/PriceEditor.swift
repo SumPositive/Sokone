@@ -132,7 +132,7 @@ struct PriceEditor<AdditionalContent: View>: View {
         // 追加直後は一覧への反映を待たず、保存済みの店舗を取得する
         guard id != Store.unknownID else { return nil }
         return stores.first { $0.id == id }
-            ?? (try? context.fetch(FetchDescriptor<Store>(predicate: #Predicate { $0.id == id })))?.first
+            ?? (try? context.fetchCatalogStore(id: id))
     }
     private var productHistory: PriceHistorySnapshot {
         historyCache.snapshot(for: records.filter { $0.id != recordID })
@@ -434,9 +434,7 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private func loadStoreChoices() -> [CatalogChoice]? {
         // シートを開くときと保存時にだけ集計し、検索中はこの順序を使う
-        guard let stores = try? context.fetch(FetchDescriptor<Store>()),
-              let records = try? context.fetch(FetchDescriptor<PriceRecord>()) else { return nil }
-        return Store.choicesByReferenceCount(stores, records: records, prioritizeProductCount: true)
+        return try? context.fetchCatalogStoreChoices()
     }
 
     // 店舗の探し方と新規記録での初期選択を同じヘルプにまとめる
@@ -500,24 +498,25 @@ struct PriceEditor<AdditionalContent: View>: View {
             Button {
                 wasPurchased.toggle()
             } label: {
-                // カプセル自体は小さくし、操作できる高さは44pt確保する
-                Label {
-                    wasPurchased ? Text("買いました") : Text("記録だけ")
-                } icon: {
+                // ラベルを固定し、右側の丸で購入の状態を示す
+                HStack(spacing: 6) {
+                    Text("買った").oneLineName()
                     Image(systemName: wasPurchased ? "checkmark.circle.fill" : "circle")
+                        .font(.body)
+                        .accessibilityHidden(true)
                 }
-                    .font(.footnote.weight(.semibold))
-                    .oneLineName()
-                    .foregroundStyle(wasPurchased ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(wasPurchased ? colors.skyBackground : .clear, in: Capsule())
-                    .overlay { Capsule().strokeBorder(Color.secondary.opacity(0.3)) }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                .font(.footnote.weight(.semibold))
+                // 空丸でも操作できることが伝わるように、両方の状態で青を使う
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(wasPurchased ? colors.skyBackground : .clear, in: Capsule())
+                .overlay { Capsule().strokeBorder(Color.secondary.opacity(0.3)) }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(wasPurchased ? Text("買いました") : Text("記録だけ"))
+            .accessibilityLabel("買った")
             .accessibilityValue(wasPurchased ? Text("オン") : Text("オフ"))
         }
     }
