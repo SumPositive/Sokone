@@ -328,8 +328,13 @@ private struct PlusPurchaseRow: View {
     }
 
     private var detailColor: Color { isPlanChange ? .primary : .secondary }
-    // 記録の上限シートでは、購入情報の取得状況にかかわらず同じ操作名を表示する
+    // 記録の上限シートでは、初回の取得前にもプラン変更の操作名を表示する
     private let planChangeTitle: LocalizedStringKey = "プレミアムプランに変更する"
+
+    private var productLookupTitle: LocalizedStringKey {
+        if plans.productLoadFailed { return "購入情報を再取得" }
+        return isPlanChange ? planChangeTitle : "買い切りの価格を確認"
+    }
 
     var body: some View {
         Group {
@@ -354,22 +359,24 @@ private struct PlusPurchaseRow: View {
                         PlanOption(title: "プレミアム \(product.displayPrice)（買い切り）", detail: premiumBenefits)
                     }
                 }
-            } else if plans.isBusy {
+            } else if plans.isLoadingProduct {
                 ProgressView("購入情報を確認中")
             } else {
-                Button {
-                    Task {
-                        await plans.loadProduct()
-                        if plans.product == nil { notice = String(localized: "購入情報を取得できませんでした") }
+                VStack(alignment: .leading, spacing: 6) {
+                    // 取得できなかったことを表示し、同じ場所から再試行できるようにする
+                    if plans.productLoadFailed {
+                        Text("購入情報を取得できませんでした")
+                            .font(.footnote)
+                            .foregroundStyle(detailColor)
                     }
-                } label: {
-                    PlanOption(title: isPlanChange ? planChangeTitle : "買い切りの価格を確認",
-                               detail: premiumBenefits, detailColor: detailColor)
+                    Button(action: plans.loadProduct) {
+                        PlanOption(title: productLookupTitle, detail: premiumBenefits, detailColor: detailColor)
+                    }
                 }
             }
         }
         .disabled(plans.isBusy && !plans.isUsingDebugPlan)
-        .task(id: plans.isUsingDebugPlan) { await plans.loadProduct() }
+        .task(id: plans.isUsingDebugPlan) { plans.loadProduct() }
         .alert("プレミアム", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }

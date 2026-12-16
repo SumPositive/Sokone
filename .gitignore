@@ -94,3 +94,7 @@ fastlane/test_output
 # API キーと鍵ファイル（絶対にコミットしない）
 fastlane/.env
 *.p8
+
+# 審査用の動画（GitHubの100MB制限を超えるため手元だけに置く）
+fastlane/review/**/*.mp4
+fastlane/review/**/*.MP4

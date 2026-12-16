@@ -4,6 +4,7 @@
 //
 
 import Combine
+import SwiftData
 import SwiftUI
 
 // Packlin と同じ表記ゆれを吸収して、候補の部分一致に使う

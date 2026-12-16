@@ -1,0 +1,19 @@
+Hello App Review Team,
+
+Thank you for reviewing Sokone (底値メモ). Here is the information requested under Guideline 2.1.
+
+1. Screen recording. The attached Sokone-AppReview-1.0.0.mp4 was recorded on a physical iPhone. It starts with the app launch and shows how to save a purchase price, review it in the price history chart, open the Premium purchase option, and use Premium features after purchase. It shows the iCloud Drive automatic backup setting and how to attach and view photos. The Apple account authentication screens were omitted to protect personal information.
+
+2. Purpose and audience. Sokone helps shoppers compare the price they see in a store with prices they previously recorded for the same product. It is designed for people who buy the same groceries and household staples regularly and want to know whether the current price is a good deal. Users can account for discounts and tax and see how the resulting price compares with their own history.
+
+3. How to review. No in-app account, login credentials, or external sample file is required. On first launch, the app includes a sample product and example price records. Tap the sample product to open 価格の推移 (Price History). Tap 今日の価格を記録する (Record Today's Price), enter a price, optionally select 買いました (Purchased), then tap 保存 (Save). Tap a point on the chart to see the records for that day. To test the in-app purchase, open 設定 (Settings) → 利用プラン・購入の復元 (Plans and Restore Purchases) → プレミアム (Premium). To test automatic backup, use a device signed in to iCloud with iCloud Drive enabled, then enable the iCloud Drive backup option in Settings. The app has no public posting or other user-to-user sharing features. Notes and photo attachments are part of a user's private records.
+
+4. External services. Apple StoreKit handles the Premium purchase and restoration. Apple iCloud Drive provides optional automatic backups for Premium users. Google AdMob serves banner ads on the ad-supported plan. The core price-recording and comparison features use data entered by the user and stored on the device. They do not require an external price data provider or a developer-operated account service.
+
+5. Regional differences. The same core features are available wherever the app is distributed. This version uses a Japanese interface and yen for price records. The purchase price is provided by the App Store for the user's storefront, ad availability may vary, and automatic backup requires iCloud Drive.
+
+6. Regulated services or protected third-party material. The app is a personal shopping price log. It does not provide regulated services or distribute licensed third-party content.
+
+7. In-App Purchase. Premium is a one-time, non-consumable purchase (¥500 in Japan). It removes ads and app-imposed limits on products, stores, and records, subject to available device storage. It allows up to five photo attachments per record and optional dated iCloud Drive automatic backups that retain the latest five versions.
+
+Thank you for your time.

@@ -37,7 +37,11 @@ final class RecordPlanStore {
     private var refreshGeneration = 0
 
     private(set) var product: StoreKit.Product?
+    private(set) var productLoadFailed = false
     private(set) var isBusy = false
+    private var productRequestID: UUID?
+    @ObservationIgnored private var productRequest: Task<Void, Never>?
+    @ObservationIgnored private var productRequestTimeout: Task<Void, Never>?
     var offer: Offer?
     @ObservationIgnored private var pendingRecordStart: (() -> Void)?
 
@@ -229,11 +233,35 @@ final class RecordPlanStore {
         }
     }
 
-    func loadProduct() async {
-        guard product == nil, usesStoreKit, !isBusy, !isUsingDebugPlan else { return }
-        isBusy = true
-        defer { isBusy = false }
-        product = try? await StoreKit.Product.products(for: [Self.productID]).first
+    var isLoadingProduct: Bool { productRequestID != nil }
+
+    func loadProduct() {
+        guard product == nil, productRequestID == nil, usesStoreKit, !isBusy, !isUsingDebugPlan else { return }
+        let requestID = UUID()
+        productRequestID = requestID
+        productLoadFailed = false
+
+        // StoreKitの応答を待つ処理と表示の期限を分け、応答が止まっても再試行できるようにする
+        productRequest = Task { [weak self] in
+            let product = try? await StoreKit.Product.products(for: [Self.productID]).first
+            self?.finishProductLoad(product, requestID: requestID)
+        }
+        productRequestTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.finishProductLoad(nil, requestID: requestID)
+        }
+    }
+
+    private func finishProductLoad(_ product: StoreKit.Product?, requestID: UUID) {
+        // 期限を過ぎた要求の応答で、新しい要求の状態を上書きしない
+        guard productRequestID == requestID else { return }
+        productRequestID = nil
+        productRequest?.cancel()
+        productRequestTimeout?.cancel()
+        productRequest = nil
+        productRequestTimeout = nil
+        self.product = product
+        productLoadFailed = product == nil
     }
 
     func purchase() async -> String? {

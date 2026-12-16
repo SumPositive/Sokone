@@ -9,7 +9,8 @@ import SwiftData
 @MainActor
 @Observable
 final class AutomaticBackup {
-    static let generationCount = 5
+    // 保存処理とプラン説明で共通の世代数を使う
+    nonisolated static let generationCount = 5
     private static let interval: TimeInterval = 24 * 60 * 60
 
     private let defaults: UserDefaults
