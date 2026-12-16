@@ -134,7 +134,7 @@ struct SokoneApp: App {
                         if scenePhase == .active { await removeExpiredLocationsIfDue(in: container) }
                     }
                     .task(id: automaticBackupDestination) {
-                        // プレミアムで保存先が設定済みの間だけ、アプリの使用中に実行する
+                        // プレミアムで自動バックアップがオンの間だけ、アプリの使用中に実行する
                         if automaticBackupDestination != nil {
                             await automaticBackup.runWhileActive(in: container.mainContext, plans: recordPlans)
                         }
@@ -153,7 +153,7 @@ struct SokoneApp: App {
 
     private var automaticBackupDestination: UUID? {
         guard scenePhase == .active, recordPlans.plan == .plus,
-              automaticBackup.bookmark != nil, !Self.isTakingScreenshots else { return nil }
+              automaticBackup.isEnabled, !Self.isTakingScreenshots else { return nil }
         return automaticBackup.destinationVersion
     }
 

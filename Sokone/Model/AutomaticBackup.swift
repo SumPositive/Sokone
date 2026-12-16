@@ -1,5 +1,5 @@
 // 自動バックアップ
-// 選択されたフォルダへのJSON保存と、端末ごとの世代管理を行う
+// iCloud Driveの「底値メモ／AutoBackup」か、利用者が選んだフォルダへのJSON保存と、端末ごとの世代管理を行う
 
 import CryptoKit
 import Foundation
@@ -18,23 +18,45 @@ final class AutomaticBackup {
     private var lastCheckedAt: Date?
     private var lastDigest: Data?
 
+    private(set) var isEnabled: Bool
+    // 利用者が選んだ保存先。nilなら既定の「底値メモ／AutoBackup」に保存する
     private(set) var bookmark: Data?
     private(set) var destinationVersion = UUID()
     private(set) var folderName: String?
     private(set) var lastSavedAt: Date?
     private(set) var isSaving = false
     private(set) var failed = false
+    private(set) var iCloudUnavailable = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let id = defaults.string(forKey: "automaticBackup.sourceID").flatMap(UUID.init(uuidString:)) ?? UUID()
         sourceID = id
         defaults.set(id.uuidString, forKey: "automaticBackup.sourceID")
-        bookmark = defaults.data(forKey: "automaticBackup.folder")
+        let savedBookmark = defaults.data(forKey: "automaticBackup.folder")
+        bookmark = savedBookmark
+        // オン・オフを別に保存する前の版では、保存先があることをオンとして扱っていた
+        isEnabled = defaults.object(forKey: "automaticBackup.enabled") as? Bool ?? (savedBookmark != nil)
         folderName = defaults.string(forKey: "automaticBackup.folderName")
         lastSavedAt = defaults.object(forKey: "automaticBackup.lastSaved") as? Date
         lastCheckedAt = defaults.object(forKey: "automaticBackup.lastChecked") as? Date
         lastDigest = defaults.data(forKey: "automaticBackup.digest")
+    }
+
+    func start() {
+        clearSchedule()
+        isEnabled = true
+        defaults.set(true, forKey: "automaticBackup.enabled")
+        destinationVersion = UUID()
+    }
+
+    func useDefaultFolder() {
+        clearSchedule()
+        bookmark = nil
+        folderName = nil
+        defaults.removeObject(forKey: "automaticBackup.folder")
+        defaults.removeObject(forKey: "automaticBackup.folderName")
+        destinationVersion = UUID()
     }
 
     func chooseFolder(_ url: URL) {
@@ -51,15 +73,15 @@ final class AutomaticBackup {
             destinationVersion = UUID()
         } catch {
             failed = true
+            iCloudUnavailable = false
         }
     }
 
     func stop() {
+        // 選んだ保存先は残し、次にオンにしたときも同じ場所に保存する
         clearSchedule()
-        bookmark = nil
-        folderName = nil
-        defaults.removeObject(forKey: "automaticBackup.folder")
-        defaults.removeObject(forKey: "automaticBackup.folderName")
+        isEnabled = false
+        defaults.set(false, forKey: "automaticBackup.enabled")
     }
 
     private func clearSchedule() {
@@ -68,6 +90,7 @@ final class AutomaticBackup {
         lastSavedAt = nil
         lastDigest = nil
         failed = false
+        iCloudUnavailable = false
         for key in ["automaticBackup.lastChecked", "automaticBackup.lastSaved", "automaticBackup.digest"] {
             defaults.removeObject(forKey: key)
         }
@@ -76,14 +99,16 @@ final class AutomaticBackup {
     func runWhileActive(in context: ModelContext, plans: RecordPlanStore) async {
         // 画面の初期表示を優先し、長時間開いたままでも保存の機会を作る
         try? await Task.sleep(for: .seconds(2))
-        while !Task.isCancelled, plans.plan == .plus, bookmark != nil {
+        while !Task.isCancelled, plans.plan == .plus, isEnabled {
             await saveIfDue(in: context)
             try? await Task.sleep(for: .seconds(60 * 60))
         }
     }
 
     private func saveIfDue(in context: ModelContext) async {
-        guard let bookmark, !context.hasChanges, !isSaving else { return }
+        guard isEnabled, !context.hasChanges, !isSaving else { return }
+        let bookmark = self.bookmark
+        let version = destinationVersion
         let now = Date.now
         if let lastCheckedAt, now < lastCheckedAt.addingTimeInterval(Self.interval), lastCheckedAt <= now { return }
 
@@ -100,7 +125,7 @@ final class AutomaticBackup {
                 try AutomaticBackupFiles.save(backup, to: bookmark, owner: owner,
                                               previousDigest: previousDigest, keeping: count)
             }.value
-            guard self.bookmark == bookmark else { return }
+            guard isEnabled, destinationVersion == version else { return }
             if let refreshed = outcome.refreshedBookmark {
                 // フォルダの移動などで古くなった参照を作り直し、次回からはそれを使う
                 // 保存先は変わらないため、実行中の自動保存は続ける
@@ -116,14 +141,24 @@ final class AutomaticBackup {
             lastCheckedAt = now
             defaults.set(now, forKey: "automaticBackup.lastChecked")
             failed = false
+            iCloudUnavailable = false
         } catch {
-            if self.bookmark == bookmark { failed = true }
+            guard isEnabled, destinationVersion == version else { return }
+            failed = true
+            iCloudUnavailable = error is AutomaticBackupFiles.ICloudUnavailable
         }
     }
 }
 
 // ファイルの処理はメインスレッドを離れ、保存先へのアクセスとファイル協調をまとめて行う
 enum AutomaticBackupFiles {
+    // 既定の保存先は、iCloud Driveに「底値メモ」と表示されるアプリのフォルダの中に作る
+    static let defaultDirectoryName = "AutoBackup"
+    // 利用者が選んだフォルダでは、ほかのファイルと混ざらない名前を使う
+    static let customDirectoryName = "Sokone_Automatic_Backups"
+
+    struct ICloudUnavailable: Error {}
+
     struct Outcome: Sendable {
         // 新しい世代を書き出した場合だけ、その内容のダイジェスト
         let digest: Data?
@@ -131,8 +166,19 @@ enum AutomaticBackupFiles {
         let refreshedBookmark: Data?
     }
 
-    static func save(_ backup: SokoneBackup, to bookmark: Data, owner: UUID,
+    static func save(_ backup: SokoneBackup, to bookmark: Data?, owner: UUID,
                      previousDigest: Data?, keeping count: Int) throws -> Outcome {
+        guard let bookmark else {
+            // コンテナの準備には時間がかかることがあるため、保存処理と同じくメインスレッドの外で呼ぶ
+            guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else {
+                throw ICloudUnavailable()
+            }
+            let documents = container.appendingPathComponent("Documents", isDirectory: true)
+            try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+            let digest = try save(backup, in: documents, directoryName: defaultDirectoryName, owner: owner,
+                                  previousDigest: previousDigest, keeping: count)
+            return Outcome(digest: digest, refreshedBookmark: nil)
+        }
         var stale = false
         let folder = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
         guard folder.startAccessingSecurityScopedResource() else { throw CocoaError(.fileWriteNoPermission) }
@@ -146,7 +192,7 @@ enum AutomaticBackupFiles {
         return Outcome(digest: digest, refreshedBookmark: refreshed)
     }
 
-    static func save(_ backup: SokoneBackup, in folder: URL, owner: UUID,
+    static func save(_ backup: SokoneBackup, in folder: URL, directoryName: String = customDirectoryName, owner: UUID,
                      previousDigest: Data?, keeping count: Int) throws -> Data? {
         let digest = try contentDigest(backup)
         let data = try digest == previousDigest ? nil : backup.exportData()
@@ -156,8 +202,8 @@ enum AutomaticBackupFiles {
         let manager = FileManager.default
         NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { base in
             do {
-                // 共有フォルダ内に自動保存専用のフォルダを作る
-                let directory = base.appendingPathComponent("Sokone_Automatic_Backups", isDirectory: true)
+                // 保存先の中に自動保存専用のフォルダを作る
+                let directory = base.appendingPathComponent(directoryName, isDirectory: true)
                 try manager.createDirectory(at: directory, withIntermediateDirectories: true)
                 guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
                     throw CocoaError(.fileWriteNoPermission)

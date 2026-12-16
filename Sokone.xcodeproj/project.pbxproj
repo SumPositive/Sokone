@@ -87,6 +87,7 @@
 		E1E80D12927E94AD88534C35 /* Pricing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pricing.swift; sourceTree = "<group>"; };
 		E47252BD481FF954DC1129C8 /* Sokone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sokone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E7755E9E5F1D0DE1CDCFD7B9 /* PriceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceEditor.swift; sourceTree = "<group>"; };
+		C1D0A7B4E6F2439B8A5D1E01 /* Sokone.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sokone.entitlements; sourceTree = "<group>"; };
 		E78E99550A42E9590BD535CA /* Sokone.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Sokone.storekit; sourceTree = "<group>"; };
 		EB893B6C849D58FD88DDA4AB /* SokoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneApp.swift; sourceTree = "<group>"; };
 		F19677CFD847B160AF4978BA /* PriceCalculatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceCalculatorTests.swift; sourceTree = "<group>"; };
@@ -109,6 +110,7 @@
 		289E6165F6117F9B928C0DAB /* Configuration */ = {
 			isa = PBXGroup;
 			children = (
+				C1D0A7B4E6F2439B8A5D1E01 /* Sokone.entitlements */,
 				E78E99550A42E9590BD535CA /* Sokone.storekit */,
 			);
 			path = Configuration;
@@ -406,9 +408,10 @@
 				ADMOB_BANNER_UNIT_ID = "";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Configuration/Sokone.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 5C2UYK6F45;
 				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
@@ -431,9 +434,10 @@
 				ADMOB_BANNER_UNIT_ID = "ca-app-pub-7576639777972199/8201179676";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Configuration/Sokone.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 5C2UYK6F45;
 				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";

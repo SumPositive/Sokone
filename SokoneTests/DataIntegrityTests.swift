@@ -259,6 +259,53 @@ final class DataIntegrityTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomaticBackupWritesToAutoBackupByDefaultName() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+
+        let context = try makeContext()
+        _ = try seed(context)
+        let snapshot = try SokoneBackup.snapshot(in: context)
+        XCTAssertNotNil(try AutomaticBackupFiles.save(snapshot, in: folder,
+                                                      directoryName: AutomaticBackupFiles.defaultDirectoryName,
+                                                      owner: UUID(), previousDigest: nil, keeping: 5))
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), ["AutoBackup"])
+    }
+
+    @MainActor
+    func testAutomaticBackupKeepsChosenFolderWhileOff() throws {
+        let suite = "AutomaticBackup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 初期状態はオフで、保存先を選ばずにオンにできる
+        let fresh = AutomaticBackup(defaults: defaults)
+        XCTAssertFalse(fresh.isEnabled)
+        fresh.start()
+        XCTAssertTrue(AutomaticBackup(defaults: defaults).isEnabled)
+        XCTAssertNil(AutomaticBackup(defaults: defaults).bookmark)
+
+        // 以前の版で選んだ保存先は、オンのまま引き継ぐ
+        defaults.removeObject(forKey: "automaticBackup.enabled")
+        defaults.set(Data([1]), forKey: "automaticBackup.folder")
+        defaults.set("家計", forKey: "automaticBackup.folderName")
+        let migrated = AutomaticBackup(defaults: defaults)
+        XCTAssertTrue(migrated.isEnabled)
+
+        // オフにしても選んだ保存先を残し、既定に戻したときだけ消す
+        migrated.stop()
+        let stopped = AutomaticBackup(defaults: defaults)
+        XCTAssertFalse(stopped.isEnabled)
+        XCTAssertEqual(stopped.folderName, "家計")
+        stopped.start()
+        stopped.useDefaultFolder()
+        XCTAssertTrue(stopped.isEnabled)
+        XCTAssertNil(AutomaticBackup(defaults: defaults).bookmark)
+    }
+
+    @MainActor
     func testBackupRoundTripAndRepeatedRestore() throws {
         let original = try makeContext()
         let (product, store, record) = try seed(original)

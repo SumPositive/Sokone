@@ -1656,7 +1656,7 @@ private struct SettingsView: View {
                     「バックアップを読み込む」で圧縮前のファイルを選ぶと、圧縮で削除した記録を復元できます。同じ記録はファイルの内容で上書きされ、書き出し後に追加した記録は残ります。
 
                     **iCloud Driveに自動バックアップ**
-                    プレミアムでは、iCloud Driveのフォルダを選ぶと、アプリの使用中に変更があるデータを1日1回まで書き出します。選んだフォルダ内の「Sokone_Automatic_Backups」に端末ごとに最新\(AutomaticBackup.generationCount)世代を残します。復元するときは「バックアップを読み込む」で日付付きのファイルを選びます。
+                    プレミアムでオンにすると、アプリの使用中に変更があるデータを1日1回まで書き出し、端末ごとに最新\(AutomaticBackup.generationCount)世代を残します。保存先はiCloud Driveの「底値メモ／AutoBackup」です。「保存先を変更」で別のフォルダを選ぶと、その中の「Sokone_Automatic_Backups」に保存します。復元するときは「バックアップを読み込む」で日付付きのファイルを選びます。
                     """)
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -1715,9 +1715,9 @@ private struct AutomaticBackupRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { backup.bookmark != nil }, set: { enabled in
-                // 初回だけファイルの選択画面を開き、保存先が決まったら有効にする
-                if enabled { choosingFolder = true } else { backup.stop() }
+            Toggle(isOn: Binding(get: { backup.isEnabled }, set: { enabled in
+                // 保存先を選ばなくても、既定の「底値メモ／AutoBackup」ですぐに使い始められる
+                if enabled { backup.start() } else { backup.stop() }
             })) {
                 SettingsRowLabel(title: "iCloud Driveに自動バックアップ", systemImage: "icloud.and.arrow.up",
                                  busy: backup.isSaving)
@@ -1725,23 +1725,33 @@ private struct AutomaticBackupRow: View {
             Text("アプリの使用中に、変更があれば1日1回まで保存します。最新\(AutomaticBackup.generationCount)世代を残します。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            if backup.bookmark != nil || backup.failed {
-                if let name = backup.folderName {
-                    Text("保存先：\(name)").font(.footnote).foregroundStyle(.secondary)
+            Group {
+                if backup.bookmark == nil {
+                    Text("保存先：iCloud Driveの「底値メモ／AutoBackup」")
+                } else {
+                    Text("保存先：\(backup.folderName ?? "")")
                 }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            if backup.isEnabled {
                 if let date = backup.lastSavedAt {
                     Text("最終書き出し：\(date.formatted(.dateTime.year().month().day().hour().minute()))")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if backup.failed {
+                if backup.iCloudUnavailable {
+                    Text("iCloud Driveを使えません。iOSの設定でiCloud Driveをオンにするか、保存先を変更してください。")
+                        .font(.footnote).foregroundStyle(.red)
+                } else if backup.failed {
                     Text("自動バックアップを保存できませんでした。保存先を確認してください。")
                         .font(.footnote).foregroundStyle(.red)
                 }
-                Button("保存先のフォルダを選ぶ") { choosingFolder = true }
+                Button("保存先を変更") { choosingFolder = true }
                     .buttonStyle(.borderless)
-            } else {
-                Text("オンにするときに、iCloud Driveのフォルダを選んでください。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                if backup.bookmark != nil {
+                    Button("「底値メモ／AutoBackup」に戻す") { backup.useDefaultFolder() }
+                        .buttonStyle(.borderless)
+                }
             }
         }
         .disabled(backup.isSaving)
