@@ -71,34 +71,44 @@ struct SokoneApp: App {
               try context.fetchCount(FetchDescriptor<PriceRecord>()) == 0 else { return }
 
         // 商品と店舗には、サンプルの使い方を案内する共通のメモを入れる
-        let memo = String(localized: "サンプルです。このまま使うか、修正するか、アーカイブして消すこともできます")
+        let memo = String(localized: "サンプルです。修正してお使いください")
         let market = Store(name: "スーパーA")
         let convenienceStore = Store(name: "コンビニA")
         market.memo = memo
         convenienceStore.memo = memo
-        let product = Product(name: "💦天然水 2L 6本")
-        product.memo = memo
-        product.tags = ["飲み物", "常備品"]
-        product.manualOrder = 0
-        product.lastSelectedStoreID = market.id
         let tags = ["お気に入り", "飲み物", "常備品", "食品", "日用品", "冷凍", "菓子"]
         let today = RecordDay.key(date)
-        // 初回起動日を基準に、前日・3週間前・約2か月前の購入記録を作る
+        // 天然水とたまごに同じ3日分の購入記録を入れ、フルグラには定価を1件入れる
+        let yesterday = RecordDay.offset(today, by: -1)
+        let threeWeeksAgo = RecordDay.offset(today, by: -21)
+        let oneMonthAgo = RecordDay.calendar.date(byAdding: .month, value: -1, to: date)
+            .map(RecordDay.key) ?? RecordDay.offset(today, by: -30)
         let twoMonthsAgo = RecordDay.calendar.date(byAdding: .month, value: -2, to: date)
             .map(RecordDay.key) ?? RecordDay.offset(today, by: -60)
-        let purchases = [(RecordDay.offset(today, by: -1), 398),
-                         (RecordDay.offset(today, by: -21), 428), (twoMonthsAgo, 458)]
+        let samples: [(name: String, tags: [String], records: [(day: Int, price: Int, purchased: Bool)])] = [
+            ("💧天然水 2L 6本", ["飲み物", "常備品"], [(yesterday, 398, true), (threeWeeksAgo, 428, true), (twoMonthsAgo, 458, true)]),
+            ("🥚たまご 10個", ["食品", "常備品"], [(yesterday, 258, true), (threeWeeksAgo, 248, true), (twoMonthsAgo, 278, true)]),
+            ("🥣フルグラ", ["食品", "常備品"], [(oneMonthAgo, 898, false)])
+        ]
         try context.performCatalogMutation(.all) { _ in
             for tag in tags { context.insert(ProductTag(name: tag)) }
             context.insert(market)
             context.insert(convenienceStore)
-            context.insert(product)
-            for (day, price) in purchases {
-                let input = PriceInput(mode: .direct, directPrice: String(price))
-                let record = try PriceRecord(productID: product.id, storeID: market.id, day: day,
-                                             input: input, result: PriceCalculator.calculate(input))
-                record.wasPurchased = true
-                context.insert(record)
+            for (index, sample) in samples.enumerated() {
+                let product = Product(name: sample.name)
+                product.memo = memo
+                product.tags = sample.tags
+                product.manualOrder = index
+                product.lastSelectedStoreID = market.id
+                context.insert(product)
+                for entry in sample.records {
+                    let input = PriceInput(mode: .direct, directPrice: String(entry.price))
+                    let record = try PriceRecord(productID: product.id, storeID: market.id, day: entry.day,
+                                                 input: input, result: PriceCalculator.calculate(input))
+                    record.wasPurchased = entry.purchased
+                    if !entry.purchased { record.memo = String(localized: "定価") }
+                    context.insert(record)
+                }
             }
         }
     }
@@ -181,15 +191,12 @@ struct SokoneApp: App {
         do { try await Task.sleep(for: .seconds(5)) } catch { return }
         let now = Date.now.timeIntervalSince1970
         guard !Task.isCancelled, lastLocationCleanup + cleanupInterval <= now else { return }
-        lastLocationCleanup = now
-
-        // 画面から完了を待たず、古い位置情報だけを低優先度で整理する
-        Task.detached(priority: .background) { [logger] in
-            do {
-                try StoreLocationHistory.removeExpiredSamples(in: container)
-            } catch {
-                logger.error("古い位置情報を削除できませんでした: \(error.localizedDescription, privacy: .private)")
-            }
+        // 記録保存時の位置更新と順番に処理し、失敗したら次回に再試行する
+        do {
+            try StoreLocationHistory.removeExpiredSamples(in: container)
+            lastLocationCleanup = now
+        } catch {
+            logger.error("古い位置情報を削除できませんでした: \(error.localizedDescription, privacy: .private)")
         }
     }
 }

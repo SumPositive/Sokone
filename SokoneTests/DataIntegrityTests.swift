@@ -1,5 +1,6 @@
 // 実データと同じモデルで、バックアップ・保存・削除の境界を確認する
 
+import CoreLocation
 import Foundation
 import SwiftData
 import XCTest
@@ -7,6 +8,91 @@ import XCTest
 
 final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
+
+    @MainActor
+    func testLocationInferenceSkipsPlacesUsedForTwoStoresOnMultipleDays() {
+        let main = UUID()
+        let other = UUID()
+        var selections: [Int: Set<UUID>] = Dictionary(uniqueKeysWithValues: (1...10).map { ($0, [main]) })
+
+        // 同日に別の店舗も選んだだけなら、残りの日の選択履歴を使う
+        selections[1]?.insert(other)
+        XCTAssertEqual(StoreLocationHistory.strongestStore(in: selections), main)
+
+        // 最多の店舗が75％以上を占めていても、別の店を2日選んだ場所では推定しない
+        selections[2]?.insert(other)
+        XCTAssertNil(StoreLocationHistory.strongestStore(in: selections))
+
+        // 固定候補の「未選択」は、繰り返し選んでも実店舗として数えない
+        selections[1] = [main, Store.unknownID]
+        selections[2] = [main, Store.unknownID]
+        XCTAssertEqual(StoreLocationHistory.strongestStore(in: selections), main)
+    }
+
+    @MainActor
+    func testStoreLocationKeepsTenBranchesAndReplacesTheLeastUsedOldestBranch() throws {
+        let context = try makeContext()
+        let store = Store(name: "同じ系列")
+        context.insert(store)
+        try context.save()
+        let today = RecordDay.key(.now)
+        let branches = (0...10).map { CLLocation(latitude: 34 + Double($0) * 0.01, longitude: 135) }
+        let storeIDs: Set<UUID> = [store.id]
+
+        // 同じ系列でも、離れた2か所をそれぞれ自動選択できる
+        for site in branches.prefix(2) {
+            for offset in -3 ... -1 {
+                try StoreLocationHistory.saveVisit(near: site, for: store.id, on: RecordDay.date(RecordDay.offset(today, by: offset)),
+                                                   countsAsVote: true, in: context)
+            }
+            XCTAssertEqual(try StoreLocationHistory.preferredStore(near: site, in: context, including: storeIDs),
+                           store.id)
+        }
+
+        // 11か所目を追加すると、同じ日に何件保存しても1日と数え、同頻度なら古い方を入れ替える
+        for _ in 0..<3 {
+            try StoreLocationHistory.saveVisit(near: branches[2], for: store.id, on: RecordDay.date(RecordDay.offset(today, by: -4)),
+                                               countsAsVote: true, in: context)
+        }
+        for site in branches.dropFirst(3) {
+            try StoreLocationHistory.saveVisit(near: site, for: store.id, on: RecordDay.date(today),
+                                               countsAsVote: true, in: context)
+        }
+        let data = try XCTUnwrap(store.branchLocationData)
+        let places = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let latitudes = Set(places.compactMap { $0["latitude"] as? Double })
+        XCTAssertEqual(latitudes, Set(branches.enumerated().filter { $0.offset != 2 }.map { $0.element.coordinate.latitude }))
+    }
+
+    @MainActor
+    func testLegacyStoreLocationsMoveToTheStoreAndStayOutOfBackups() throws {
+        let context = try makeContext()
+        let product = Product(name: "天然水")
+        let store = Store(name: "同じ系列")
+        context.insert(product)
+        context.insert(store)
+        let today = RecordDay.key(.now)
+        let sample = Data(#"{"latitude":34,"longitude":135,"countsAsVote":true}"#.utf8)
+        // 旧版の3日分の座標で、移行後も同じ店舗を選べることを確認する
+        for offset in -3 ... -1 {
+            let day = RecordDay.offset(today, by: offset)
+            let record = try makeRecord(for: product, storeID: store.id, day: day)
+            record.createdAt = RecordDay.date(day)
+            record.storeLocationData = sample
+            context.insert(record)
+        }
+        try context.save()
+
+        let location = CLLocation(latitude: 34, longitude: 135)
+        XCTAssertEqual(try StoreLocationHistory.preferredStore(near: location, in: context, including: [store.id]),
+                       store.id)
+        let migrated = ModelContext(context.container)
+        XCTAssertTrue(try migrated.fetch(FetchDescriptor<PriceRecord>()).allSatisfy { $0.storeLocationData == nil })
+        let backup = try SokoneBackup.snapshot(in: migrated)
+        let restored = try makeContext()
+        _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
+        XCTAssertNil(try XCTUnwrap(restored.fetch(FetchDescriptor<Store>()).first).branchLocationData)
+    }
 
     func testBarcodeLookupPrefersJapaneseNameAndFallsBackToProductName() throws {
         // 日本語名を優先し、未登録なら元の商品名を使う
@@ -41,22 +127,35 @@ final class DataIntegrityTests: XCTestCase {
         try SokoneApp.installStarterCatalog(in: context, on: RecordDay.date(today))
         try SokoneApp.installStarterCatalog(in: context, on: RecordDay.date(today))
         let backup = try SokoneBackup.snapshot(in: context)
-        XCTAssertEqual(backup.products.map(\.name), ["💦天然水 2L 6本"])
+        XCTAssertEqual(backup.products.sorted { ($0.manualOrder ?? Int.max) < ($1.manualOrder ?? Int.max) }.map(\.name),
+                       ["💧天然水 2L 6本", "🥚たまご 10個", "🥣フルグラ"])
         XCTAssertEqual(Set(backup.tags.map(\.name)), ["お気に入り", "飲み物", "常備品", "食品", "日用品", "冷凍", "菓子"])
         XCTAssertEqual(Set(backup.stores.map(\.name)), ["スーパーA", "コンビニA"])
-        let product = try XCTUnwrap(backup.products.first)
+        let water = try XCTUnwrap(backup.products.first { $0.name == "💧天然水 2L 6本" })
+        let eggs = try XCTUnwrap(backup.products.first { $0.name == "🥚たまご 10個" })
+        let granola = try XCTUnwrap(backup.products.first { $0.name == "🥣フルグラ" })
         let market = try XCTUnwrap(backup.stores.first { $0.name == "スーパーA" })
-        XCTAssertFalse(try XCTUnwrap(product.memo).isEmpty)
-        XCTAssertTrue(backup.stores.allSatisfy { $0.memo == product.memo })
-        XCTAssertEqual(backup.records.map(\.day).sorted(), [20261015, 20261124, 20261214])
-        XCTAssertTrue(backup.records.allSatisfy { $0.productID == product.id && $0.storeID == market.id && $0.wasPurchased == true })
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Product>()).first?.tags, ["飲み物", "常備品"])
+        let memo = "サンプルです。修正してお使いください"
+        XCTAssertTrue(backup.products.allSatisfy { $0.memo == memo })
+        XCTAssertTrue(backup.stores.allSatisfy { $0.memo == memo })
+        XCTAssertEqual(backup.records.count, 7)
+        XCTAssertTrue(backup.records.allSatisfy { $0.storeID == market.id })
+        let purchases = backup.records.filter { $0.wasPurchased == true }
+        let purchaseDays = [20261015, 20261124, 20261214]
+        XCTAssertEqual(purchases.filter { $0.productID == water.id }.map(\.day).sorted(), purchaseDays)
+        XCTAssertEqual(purchases.filter { $0.productID == eggs.id }.map(\.day).sorted(), purchaseDays)
+        // 定価は購入に含めず、初回起動日の1か月前の価格として残す
+        let regularPrice = try XCTUnwrap(backup.records.first { $0.productID == granola.id })
+        XCTAssertEqual(regularPrice.day, 20261115)
+        XCTAssertEqual(regularPrice.wasPurchased, false)
+        XCTAssertEqual(regularPrice.memo, "定価")
+        XCTAssertEqual(water.tagNames, "飲み物\n常備品")
 
         let restored = try makeContext()
         _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
         let stores = try restored.fetch(FetchDescriptor<Store>())
         XCTAssertEqual(stores.count, 2)
-        XCTAssertTrue(stores.allSatisfy { $0.memo == product.memo })
+        XCTAssertTrue(stores.allSatisfy { $0.memo == memo })
     }
 
     @MainActor

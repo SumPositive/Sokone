@@ -74,6 +74,8 @@ final class Store {
     var memo: String?
     var archived = false
     var pricingData: Data?
+    // 自動選択に使う支店の位置と利用日。端末内に保存し、バックアップには含めない
+    var branchLocationData: Data?
 
     init(name: String, address: String = "", phone: String = "") {
         id = UUID()
@@ -122,7 +124,7 @@ final class PriceRecord {
     var photoLocalIdentifier: String?
     var photoCloudIdentifier: Data?
     var additionalPhotoReferencesData: Data?
-    // 店舗選択に使う測位結果。書き出す価格記録には含めない
+    // 「未選択」の測位結果と、店舗側に移す前の旧版の測位結果
     var storeLocationData: Data?
     var calculationVersion = 1
     var createdAt: Date

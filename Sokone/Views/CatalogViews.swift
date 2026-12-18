@@ -310,8 +310,8 @@ struct CatalogHome: View {
     @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Product.name) private var products: [Product]
     @Query(sort: \Store.name) private var stores: [Store]
-    // 並べ替えの設定がなければ、購入回数の多い順で表示する
-    @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .purchases
+    // 並べ替えの設定がなければ、商品に保存された指定順で表示する
+    @AppStorage("catalogSortOrder") private var sortOrder: SortOrder = .manual
     @AppStorage("catalogSortAscending") private var sortAscending = false
     @State private var catalogRows: [ProductRow] = []
     @State private var availableTags: [String] = []

@@ -187,7 +187,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                 .modifier(EditorNavigation(title: record == nil ? "新しい記録" : "記録を編集",
                                            hasChanges: hasChanges, canSave: canSave,
                                            onCancel: { dismiss() }, onSave: save))
-                // 新しい記録を開いたときに、iOSの許可に従って店舗を推定する
+                // 新しい記録を開いたときだけ、iOSの許可に従って店舗を推定する
                 .task { await suggestStoreByLocation() }
         }
     }
@@ -446,7 +446,11 @@ struct PriceEditor<AdditionalContent: View>: View {
         **場所から店舗を選ぶ**
         位置情報を許可すると、新しい記録を開いたときに、近くの店舗が自動で選ばれます。許可はiOSの設定で変更できます。
 
+        **同じ店舗名で複数の支店を使う**
+        同じ店舗名を手動で選んで価格を保存すると、支店ごとの位置を最大10か所まで覚えます。上限に達した場合は、利用日数が最も少ない場所から入れ替えます。同数の場合は、最後の利用日が古い場所が入れ替わります。
+
         **場所から判断できないとき**
+        直近90日間に同じ場所で2店舗以上をそれぞれ2日以上選んだ場合は、その商品の前回店舗を表示します。
         位置情報が使えないときや条件を満たす候補がないときは、その商品で前回選んだ店舗を表示します。引き継げる店舗がなければ「未選択」になります。どの候補もタップして変更できます。
         """
     }
@@ -604,18 +608,18 @@ struct PriceEditor<AdditionalContent: View>: View {
 
     private func suggestStoreByLocation() async {
         guard recordsPurchase, record == nil, !checkedStoreLocation else { return }
-        // 撮影では測位せず、サンプル履歴にある前回店舗を使う
+        // 撮影時や手動で選択済みの場合は、自動選択を行わない
         guard !SokoneApp.isTakingScreenshots, !selectedStoreManually else {
             checkedStoreLocation = true
             return
         }
-        // 位置が後から届いても、ユーザーが選んだ店舗は上書きしない
         let location = await StoreLocationRequest.locate(asksPermission: true)
         guard !Task.isCancelled else { return }
         checkedStoreLocation = true
         let activeIDs = Set(stores.lazy.filter { !$0.archived }.map(\.id))
+        // 測位の完了を待つ間に選択された店舗は上書きしない
         guard !selectedStoreManually, let location,
-              let id = StoreLocationHistory.preferredStore(near: location, in: context, including: activeIDs) else { return }
+              let id = try? StoreLocationHistory.preferredStore(near: location, in: context, including: activeIDs) else { return }
         suggestedStoreID = id
         // 価格入力を先に開いていたら、その計算条件を別店舗にコピーしない
         preserveSuggestedStorePricing = openedPriceInput && id != storeID
@@ -742,14 +746,15 @@ struct PriceEditor<AdditionalContent: View>: View {
                 savedRecord.photoReferences = photos
                 return savedRecord
             }
-            if record == nil {
-                // 手動の選択と、候補がつかず未選択で保存した記録を学習に使う
+            if record == nil, !SokoneApp.isTakingScreenshots {
+                // 新規記録を保存したあと、許可済みの測位で利用履歴を更新する
                 let countsAsVote = selectedStoreManually || (selectedStoreID == Store.unknownID && suggestedStoreID == nil)
+                let wasSuggested = suggestedStoreID == selectedStoreID
                 let recordID = savedRecord.id
                 let container = context.container
                 Task {
                     await StoreLocationHistory.capture(recordID: recordID, storeID: selectedStoreID,
-                                                       countsAsVote: countsAsVote, in: container)
+                                                       countsAsVote: countsAsVote, wasSuggested: wasSuggested, in: container)
                 }
             }
             if isEstimate {
