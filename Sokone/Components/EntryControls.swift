@@ -61,16 +61,60 @@ extension View {
     // 画面とシートの地色を揃え、一覧のカードには標準の行背景を残す
     func sokoneListBackground() -> some View {
         scrollContentBackground(.hidden)
-            .background(SokonePalette.canvas)
+            .sokoneCanvasBackground()
+    }
+
+    /// 画面の地色。シート内では、遷移中に前の画面が透けないよう不透明のまま、上端のグラデーションも描く
+    func sokoneCanvasBackground(_ color: Color = SokonePalette.canvas) -> some View {
+        modifier(CanvasBackground(color: color))
     }
 
     func opaqueSheetBackground(_ color: UIColor? = nil) -> some View {
-        presentationBackground(color.map { Color(uiColor: $0) } ?? SokonePalette.canvas)
+        environment(\.isSokoneSheet, true)
+            .presentationBackground { SheetBackground(color: color.map { Color(uiColor: $0) } ?? SokonePalette.canvas) }
     }
 
     /// 店名・商品名は折り返さず省略もせず、1行に収まるまで文字を縮める
     func oneLineName() -> some View {
         lineLimit(1).minimumScaleFactor(0.5).allowsTightening(true)
+    }
+}
+
+extension EnvironmentValues {
+    // シート内の画面かどうか。地色にシート上端のグラデーションを含めるかを決める
+    @Entry var isSokoneSheet = false
+}
+
+private struct CanvasBackground: ViewModifier {
+    let color: Color
+    @Environment(\.isSokoneSheet) private var isSheet
+
+    func body(content: Content) -> some View {
+        content.background {
+            Group {
+                if isSheet { SheetBackground(color: color) } else { color }
+            }
+            .ignoresSafeArea()
+        }
+    }
+}
+
+// シートの地色。背後の画面と同じ地色でも境目が分かるよう、上端に空色のグラデーションを重ねる
+private struct SheetBackground: View {
+    let color: Color
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            color
+            // 線を引かず、上から下へ薄くなる空色で境目を示す。ダークは明るい空色、ライトは濃い空色を重ねる
+            let edge = SokonePalette(colorScheme: colorScheme).skyText
+            let strength: (top: Double, middle: Double) = colorScheme == .dark ? (0.42, 0.14) : (0.16, 0.05)
+            LinearGradient(colors: [edge.opacity(strength.top), edge.opacity(strength.middle), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 96)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -714,7 +758,7 @@ struct HelpTextPage: View {
             HelpTextContent(text: text)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(SokonePalette.canvas)
+        .sokoneCanvasBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

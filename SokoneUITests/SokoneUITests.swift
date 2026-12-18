@@ -29,10 +29,9 @@ final class SokoneUITests: XCTestCase {
         let amount = app.buttons["表示価格"]
         XCTAssertTrue(amount.waitForExistence(timeout: 10))
         XCTAssertEqual(amount.value as? String, "1,234円")
-        let taxOptions = app.segmentedControls.firstMatch
-        XCTAssertTrue(taxOptions.waitForExistence(timeout: 5))
-        let included = taxOptions.buttons["税込"]
-        let excluded = taxOptions.buttons["税抜"]
+        let included = app.buttons["税込"]
+        XCTAssertTrue(included.waitForExistence(timeout: 5))
+        let excluded = app.buttons["税抜"]
         XCTAssertTrue(included.exists && excluded.exists)
         XCTAssertTrue(included.isSelected)
         XCTAssertFalse(excluded.isSelected)
@@ -53,9 +52,8 @@ final class SokoneUITests: XCTestCase {
 
         let amount = app.buttons["表示価格"]
         XCTAssertTrue(amount.waitForExistence(timeout: 15))
-        let taxOptions = app.segmentedControls.firstMatch
-        let included = taxOptions.buttons["税込"]
-        let excluded = taxOptions.buttons["税抜"]
+        let included = app.buttons["税込"]
+        let excluded = app.buttons["税抜"]
         XCTAssertTrue(excluded.waitForExistence(timeout: 5))
         XCTAssertTrue(excluded.isSelected)
 

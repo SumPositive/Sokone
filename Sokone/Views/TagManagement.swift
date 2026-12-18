@@ -198,7 +198,7 @@ struct TagManagementSheet: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             if !isPushed, path.isEmpty { sheetHeight.measureListViewport(size) }
         }
-        .background(SokonePalette.canvas)
+        .sokoneCanvasBackground()
         .navigationTitle("タグ編集")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

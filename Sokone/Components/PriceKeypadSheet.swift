@@ -161,6 +161,38 @@ private enum PriceKeypadLayout: CustomPresentationDetent {
     }
 }
 
+// 値札の税区分を見間違えないよう、標準のセグメントより大きな文字で切り替える
+private struct TaxBasisSelector: View {
+    let selection: TaxBasis
+    let onSelect: (TaxBasis) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(TaxBasis.allCases, id: \.self) { basis in
+                let selected = basis == selection
+                Button {
+                    onSelect(basis)
+                } label: {
+                    Text(basis.rawValue)
+                        .font(.body.weight(selected ? .bold : .semibold))
+                        .foregroundStyle(selected ? Color.black : Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .frame(minHeight: 36)
+                        .background(selected ? Color.white : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.1), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("価格の税区分")
+    }
+}
+
 private struct PriceInputRow: Layout {
     private let spacing: CGFloat = 6
 
@@ -371,10 +403,11 @@ private struct PriceKeypadSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(action: closeSheet) {
-                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
-                    }
-                    .disabled(confirmableInput == nil)
+                    closeButton(enabled: confirmableInput != nil)
+                }
+                // テンキーを打つ右手からも閉じられるよう、右上にも同じボタンを置く
+                ToolbarItem(placement: .topBarTrailing) {
+                    closeButton(enabled: confirmableInput != nil)
                 }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 2) {
@@ -405,6 +438,13 @@ private struct PriceKeypadSheet: View {
         .onChange(of: confirmableInput, initial: true) { _, draft in onDraftChange(draft) }
         // 背後の画面を透過させず、入力欄と数値を読みやすくする
         .opaqueSheetBackground()
+    }
+
+    private func closeButton(enabled: Bool) -> some View {
+        Button(action: closeSheet) {
+            Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+        }
+        .disabled(!enabled)
     }
 
     private var helpText: LocalizedStringKey {
@@ -464,14 +504,7 @@ private struct PriceKeypadSheet: View {
         let amount = enteredPriceDisplay(.price)
         return selectorRow(.price, value: amount ?? "—", hasAmount: amount != nil, height: height) {
             if !isDirect || selected == .price {
-                Picker("価格の税区分", selection: Binding(get: { draft.tax }, set: setTaxBasis)) {
-                    ForEach(TaxBasis.allCases, id: \.self) { basis in
-                        Text(basis.rawValue).tag(basis)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(idealWidth: 108, maxWidth: 145)
+                TaxBasisSelector(selection: draft.tax, onSelect: setTaxBasis)
             }
         }
     }

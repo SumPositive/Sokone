@@ -245,7 +245,7 @@ struct CatalogPicker<Editor: View>: View {
                     }
                 }
         }
-        .background(SokonePalette.canvas)
+        .sokoneCanvasBackground()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

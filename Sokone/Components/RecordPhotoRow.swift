@@ -434,7 +434,7 @@ private struct RecordPhotoGallery: View {
                     pageControls(index: selectedIndex)
                 }
             }
-            .background(Color(uiColor: .systemBackground))
+            .sokoneCanvasBackground(Color(uiColor: .systemBackground))
             .navigationTitle("写真")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
