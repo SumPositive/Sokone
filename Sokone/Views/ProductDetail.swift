@@ -355,7 +355,8 @@ private func recordPriceLabel(_ amount: Text, wasPurchased: Bool?, font: Font = 
                 .foregroundStyle(Color.accentColor)
                 .accessibilityLabel("買いました")
         }
-        amount.font(font).monospacedDigit()
+        // 金額は折り返さず、1行に収まるまで縮める
+        amount.font(font).monospacedDigit().oneLineName()
     }
     .accessibilityElement(children: .combine)
 }
@@ -483,7 +484,8 @@ struct ChartDayDetailRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                title
+                // 店名は折り返さず、1行に収まるまで縮める
+                title.lineLimit(1).minimumScaleFactor(0.25).allowsTightening(true)
                 Spacer(minLength: 8)
                 recordPriceLabel(price.map { yenText($0) } ?? Text(verbatim: "—"),
                                  wasPurchased: wasPurchased, font: .body)
@@ -574,12 +576,19 @@ struct PurchasePriceHistory: View {
             Section {
                 productEditRow
                 if !product.archived {
-                    // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する
+                    // 横幅に合わせて文字だけを縮め、ボタンの文言を1行で表示する。
+                    // 特大の文字サイズでも欠けないよう、共通の縮小率（0.5）より小さくまで縮める
+                    // 一覧の Label では縮小が効かず「…」で欠けるため、アイコンと文言を自前で並べる
                     Button(action: onAddRecord) {
-                        Label {
-                            Text("今日の価格を記録する").oneLineName()
-                        } icon: {
+                        HStack(spacing: 12) {
                             Image(systemName: "plus.circle.fill")
+                                .font(.title3)
+                                .accessibilityHidden(true)
+                            Text("今日の価格を記録する")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.25)
+                                .allowsTightening(true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -713,7 +722,8 @@ struct PurchasePriceHistory: View {
                     pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .subheadline, colors: colors)
                     pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .footnote, colors: colors)
                     pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .caption2, colors: colors)
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .system(size: 9), colors: colors)
+                    // どれも入らない大きな文字では、本文の大きさから幅に合わせて縮める
+                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .body, colors: colors, scalesToFit: true)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
@@ -728,22 +738,21 @@ struct PurchasePriceHistory: View {
         .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: SokonePalette) -> some View {
+    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: SokonePalette,
+                              scalesToFit: Bool = false) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                // 見出しには金額の幅調整を適用せず、左右とも標準の文字サイズで表示する
-                Text("直近の買い値").font(.caption).foregroundStyle(.secondary).fixedSize()
+                // 見出しは大きな文字でも金額より大きくならないよう、文字サイズの上限を設ける
+                Text("直近の買い値").font(.caption).foregroundStyle(.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge).oneLineName()
                 // 共通の金額表示に揃え、小数点と小数部だけを小さくする
-                latestAmount
-                    .font(font.weight(.semibold)).monospacedDigit().lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                pairAmount(latestAmount, font: font, scalesToFit: scalesToFit)
             }
             VStack(alignment: .trailing, spacing: 3) {
                 // 算出に使った記録の件数にかかわらず同じ見出しを表示する
-                Text("買いどき").font(.caption).fixedSize()
-                decimalText(String(localized: "\(yen(ceiling))以下"))
-                    .font(font.weight(.semibold)).monospacedDigit().lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                Text("買いどき").font(.caption)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge).oneLineName()
+                pairAmount(decimalText(String(localized: "\(yen(ceiling))以下")), font: font, scalesToFit: scalesToFit)
             }
             .foregroundStyle(colors.buyTimeText)
             .padding(.horizontal, 8)
@@ -751,6 +760,16 @@ struct PurchasePriceHistory: View {
             // 直近の買い値に必要な幅を除き、残りを買いどきに割り当てる
             .frame(maxWidth: .infinity, alignment: .trailing)
             .background(colors.buyTimeBackground, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    @ViewBuilder
+    private func pairAmount(_ amount: Text, font: Font, scalesToFit: Bool) -> some View {
+        let text = amount.font(font.weight(.semibold)).monospacedDigit().lineLimit(1)
+        if scalesToFit {
+            text.minimumScaleFactor(0.25).allowsTightening(true)
+        } else {
+            text.fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -803,8 +822,10 @@ struct PurchasePriceHistory: View {
                 HStack(alignment: .firstTextBaseline) {
                     RecordDateText(date: RecordDay.date(row.record.day))
                     Spacer(minLength: 8)
+                    // 幅が足りないときは日付より先に金額へ幅を渡す
                     recordPriceLabel(row.price.map { yenText($0) } ?? Text(verbatim: "—"),
                                      wasPurchased: row.record.wasPurchased)
+                        .layoutPriority(1)
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -1196,6 +1217,7 @@ struct PriceHistoryChart: View {
             }
             if points.isEmpty {
                 Text("この期間の記録はありません").foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.25).allowsTightening(true)
             } else {
                 if !showsRecentDays, let minimum = points.map(\.price).min() {
                     Text("表示中の底値 \(yen(minimum))").font(.headline)

@@ -10,6 +10,7 @@
 		29BAE1C9E7B31E1BCE68A5EB /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = 4D96EC3C024F6E60331BAD6E /* GoogleMobileAds */; };
 		2AA285BB6DD3158B24E232F6 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 84384C7774F5FF5E51ED75AE /* Localizable.xcstrings */; };
 		2CC765DE46FB0D688841FAC3 /* AZFlowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */; };
+		5A0C1E2D3F4B5A6978C1D201 /* AZPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E2D3F4B5A6978C1D202 /* AZPicker.swift */; };
 		B79F10A4C2F74B11ACD0EA03 /* ProductBarcodeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B79F10A4C2F74B11ACD0EA04 /* ProductBarcodeScanner.swift */; };
 		2E40C0B5861E431FB019A5F1 /* CatalogPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33E41F81936247B6A11CDD75 /* CatalogPicker.swift */; };
 		376DC69B5D2CD7C8BFE712C2 /* SokoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB893B6C849D58FD88DDA4AB /* SokoneApp.swift */; };
@@ -80,6 +81,7 @@
 		877C90E4D616D2F9DE01E1BD /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		8C3E1A66E2B6A9CB48FB2EF3 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AZFlowLayout.swift; sourceTree = "<group>"; };
+		5A0C1E2D3F4B5A6978C1D202 /* AZPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AZPicker.swift; sourceTree = "<group>"; };
 		9A918681D60A4471B6190E31 /* RecordPhotoRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordPhotoRow.swift; sourceTree = "<group>"; };
 		9F89479368B8B889066FAB81 /* SokoneBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SokoneBackup.swift; sourceTree = "<group>"; };
 		A0B215AD56249947CBA82FFB /* AutomaticBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomaticBackup.swift; sourceTree = "<group>"; };
@@ -155,6 +157,7 @@
 			isa = PBXGroup;
 			children = (
 				8F55FA38A90EB84B2B8BE19A /* AZFlowLayout.swift */,
+				5A0C1E2D3F4B5A6978C1D202 /* AZPicker.swift */,
 				B79F10A4C2F74B11ACD0EA04 /* ProductBarcodeScanner.swift */,
 				33E41F81936247B6A11CDD75 /* CatalogPicker.swift */,
 				3585CA0AE07F91C4C00A54B6 /* EntryControls.swift */,
@@ -362,6 +365,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				2CC765DE46FB0D688841FAC3 /* AZFlowLayout.swift in Sources */,
+				5A0C1E2D3F4B5A6978C1D201 /* AZPicker.swift in Sources */,
 				B79F10A4C2F74B11ACD0EA03 /* ProductBarcodeScanner.swift in Sources */,
 				2E40C0B5861E431FB019A5F1 /* CatalogPicker.swift in Sources */,
 				ED3ADB5A9FFC1904C53D0AC7 /* CatalogViews.swift in Sources */,

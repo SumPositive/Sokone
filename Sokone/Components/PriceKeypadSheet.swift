@@ -42,7 +42,10 @@ struct PriceKeypadField: View {
         // 記録フォームで計算した税込支払額をそのまま使う
         let amount = paymentTotal.map(yen)
         return Button(action: openSheet) {
-            LabeledContent(paymentTitle) {
+            // 大きな文字で2行に分かれたときも、金額は右端にそろえる
+            AZAdaptiveControlRow {
+                Text(paymentTitle)
+            } control: {
                 if let amount {
                     decimalText(amount)
                         .font(amountFont)
@@ -58,6 +61,7 @@ struct PriceKeypadField: View {
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
         .background {

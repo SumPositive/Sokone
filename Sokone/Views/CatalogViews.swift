@@ -720,8 +720,9 @@ struct CatalogHome: View {
             if isReordering {
                 Text(product.name).font(.headline).oneLineName()
             } else {
-                HStack(spacing: 8) {
-                    Text(product.name).font(.headline).oneLineName().frame(maxWidth: .infinity, alignment: .leading)
+                // 縮めても商品名が収まらない文字サイズでは、商品名を1行目、金額を2行目に分ける
+                ProductNamePriceLayout {
+                    Text(product.name).font(.headline).oneLineName()
                     if !product.archived { catalogPrice(price) }
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
@@ -1588,6 +1589,8 @@ private struct SettingsView: View {
 
     let onTagEdit: (ProductTagEdit) -> Void
 
+    @AppStorage(AppearanceMode.storageKey) private var appearanceMode = AppearanceMode.system
+    @State private var choosingAppearance = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
@@ -1654,6 +1657,20 @@ private struct SettingsView: View {
                     }
                 } header: {
                     panelHeading("データ管理")
+                }
+                Section {
+                    AZAdaptiveControlRow {
+                        SettingsRowLabel(title: "外観モード", systemImage: "circle.lefthalf.filled")
+                    } control: {
+                        AZDropdownPicker(options: AppearanceMode.allCases, selection: $appearanceMode,
+                                         isExpanded: $choosingAppearance, minWidth: 110) { mode in
+                            Text(mode.title)
+                        }
+                    }
+                } header: {
+                    panelHeading("表示")
+                } footer: {
+                    Text("「自動」は端末のライト・ダークの設定に合わせて切り替わります")
                 }
                 Section {
                     Button(action: openAppSettings) {
@@ -1809,6 +1826,69 @@ private struct SettingsView: View {
 }
 
 /// 設定画面の操作行。アイコン・太字の見出し・補足を並べる
+/// 商品一覧の行で、商品名・金額・矢印を並べる。
+/// 商品名を最小まで縮めても1行に入らないときだけ、金額を2行目の右端へ送る
+private struct ProductNamePriceLayout: Layout {
+    private let spacing: CGFloat = 8
+    // 商品名の oneLineName() と同じ縮小率
+    private let minimumNameScale: CGFloat = 0.5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width }
+            + spacing * CGFloat(max(0, subviews.count - 1))
+        let frames = frames(in: width, subviews: subviews)
+        return CGSize(width: width, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = frames(in: bounds.width, subviews: subviews)
+        let height = frames.map(\.maxY).max() ?? 0
+        let originY = bounds.minY + (bounds.height - height) / 2
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: originY + frame.minY),
+                          proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+
+    private func frames(in width: CGFloat, subviews: Subviews) -> [CGRect] {
+        guard let name = subviews.first, let chevron = subviews.last, subviews.count > 1 else {
+            return subviews.map { CGRect(origin: .zero, size: $0.sizeThatFits(ProposedViewSize(width: width, height: nil))) }
+        }
+        let price = subviews.count > 2 ? subviews[1] : nil
+        let chevronSize = chevron.sizeThatFits(.unspecified)
+        let priceSize = price?.sizeThatFits(.unspecified) ?? .zero
+        let trailingWidth = chevronSize.width + (price == nil ? 0 : priceSize.width + spacing)
+        let nameWidth = max(0, width - trailingWidth - spacing)
+        let nameIdeal = name.sizeThatFits(.unspecified).width
+        let nameSize = name.sizeThatFits(ProposedViewSize(width: nameWidth, height: nil))
+
+        if price == nil || nameIdeal * minimumNameScale <= nameWidth {
+            // 1行：商品名は残りの幅で縮め、金額と矢印を右端に置く
+            let height = max(nameSize.height, priceSize.height, chevronSize.height)
+            var frames = [CGRect(x: 0, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)]
+            if price != nil {
+                frames.append(CGRect(x: width - trailingWidth, y: (height - priceSize.height) / 2,
+                                     width: priceSize.width, height: priceSize.height))
+            }
+            frames.append(CGRect(x: width - chevronSize.width, y: (height - chevronSize.height) / 2,
+                                 width: chevronSize.width, height: chevronSize.height))
+            return frames
+        }
+
+        // 2行：商品名を1行目の幅いっぱいに置き、金額は2行目の右端、矢印は2行の中央に置く
+        let wideNameWidth = max(0, width - chevronSize.width - spacing)
+        let wideName = name.sizeThatFits(ProposedViewSize(width: wideNameWidth, height: nil))
+        let height = wideName.height + priceSize.height
+        let priceX = max(0, width - chevronSize.width - spacing - priceSize.width)
+        return [
+            CGRect(x: 0, y: 0, width: wideNameWidth, height: wideName.height),
+            CGRect(x: priceX, y: wideName.height, width: min(priceSize.width, width), height: priceSize.height),
+            CGRect(x: width - chevronSize.width, y: (height - chevronSize.height) / 2,
+                   width: chevronSize.width, height: chevronSize.height),
+        ]
+    }
+}
+
 private struct SettingsRowLabel: View {
     let title: LocalizedStringKey
     let systemImage: String

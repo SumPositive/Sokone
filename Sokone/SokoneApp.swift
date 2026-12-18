@@ -113,6 +113,9 @@ struct SokoneApp: App {
             switch storage {
             case .success(let container):
                 CatalogHome()
+                    .appliesAppearanceMode()
+                    // シートも含め、見出しと値の行が大きな文字で2行になったときは値を右端にそろえる
+                    .labeledContentStyle(AdaptiveLabeledContentStyle())
                     .modelContainer(container)
                     .environment(recordPlans)
                     .environment(automaticBackup)

@@ -33,7 +33,8 @@ struct SokonePalette {
     }
 
     var tagBackground: Color {
-        colorScheme == .dark ? Color(red: 0.20, green: 0.17, blue: 0.10) : Color(red: 1, green: 0.96, blue: 0.80)
+        // ダークは画面の地色と同じ紺系にし、黄色はタグの枠と選択色で示す
+        colorScheme == .dark ? Color(red: 0.12, green: 0.18, blue: 0.27) : Color(red: 1, green: 0.96, blue: 0.80)
     }
 
     var tagSelection: Color {
@@ -57,7 +58,71 @@ struct SokonePalette {
     }
 }
 
+/// アプリ全体の LabeledContent の見た目。標準は大きな文字で2行に分かれると値を左に寄せるため、
+/// 見出しと値が1行に入らないときは見出しの下に回し、値を右端にそろえる
+struct AdaptiveLabeledContentStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        AZAdaptiveControlRow {
+            // 見出しに補足の行がある場合も縦に重ねる
+            VStack(alignment: .leading, spacing: 2) { configuration.label }
+        } control: {
+            // 標準と同じく値は控えめな色にし、値の側で指定した色はそのまま使う
+            configuration.content.foregroundStyle(.secondary)
+        }
+        // 見出しにヘルプボタンを含む行があるため、読み上げ要素はまとめない
+    }
+}
+
+/// 設定の「外観モード」。「自動」は端末のライト・ダークに合わせる
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    static let storageKey = "appearanceMode"
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .system: "自動"
+        case .light: "ライト"
+        case .dark: "ダーク"
+        }
+    }
+
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+private struct AppearanceModeApplier: ViewModifier {
+    @AppStorage(AppearanceMode.storageKey) private var mode = AppearanceMode.system
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: mode, initial: true) { apply() }
+            // 起動直後にウインドウがまだ無かった場合も、画面が有効になった時点で外観をそろえる
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in apply() }
+    }
+
+    private func apply() {
+        // preferredColorScheme(nil) では表示中のシートが「自動」に戻らないことがあるため、
+        // ウインドウ単位で指定し、シートやアラートも同じ外観にそろえる
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = mode.interfaceStyle }
+        }
+    }
+}
+
 extension View {
+    /// 設定の外観モードをアプリ全体に適用する
+    func appliesAppearanceMode() -> some View {
+        modifier(AppearanceModeApplier())
+    }
+
     // 画面とシートの地色を揃え、一覧のカードには標準の行背景を残す
     func sokoneListBackground() -> some View {
         scrollContentBackground(.hidden)
@@ -132,10 +197,14 @@ struct RecordDateText: View {
 
     var body: some View {
         let parts = RecordDay.displayParts(date)
+        // 大きな文字でも1行に収める。幅が足りなければ年から先に、最小まで縮める
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(verbatim: parts.year).font(secondaryFont).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.1)
             Text(verbatim: parts.monthDay).font(monthDayFont.bold()).foregroundStyle(monthDayColor).oneLineName()
-            Text(verbatim: parts.weekday).font(secondaryFont).foregroundStyle(.secondary)
+                .layoutPriority(2)
+            Text(verbatim: parts.weekday).font(secondaryFont).foregroundStyle(.secondary).oneLineName()
+                .layoutPriority(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(plainText)
@@ -738,10 +807,12 @@ private struct HelpTextContent: View {
     let text: LocalizedStringKey
 
     var body: some View {
-        // シートとシート内のページで説明本文の文字と余白を揃える
+        // シートとシート内のページで説明本文の文字と余白を揃える。
+        // ダークでも読みやすいよう、本文の大きさで主要な文字色を使い、行間を少し空ける
         Text(text)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .font(.body)
+            .foregroundStyle(.primary)
+            .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
