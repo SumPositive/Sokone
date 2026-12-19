@@ -769,7 +769,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 savedRecord.photoReferences = photos
                 return savedRecord
             }
-            if record == nil, !SokoneApp.isTakingScreenshots {
+            // 過去の日付で入力した記録は、自宅などでの整理とみなして場所を学習しない
+            if record == nil, !SokoneApp.isTakingScreenshots, RecordDay.key(date) == RecordDay.key(.now) {
                 // 新規記録を保存したあと、許可済みの測位で利用履歴を更新する
                 let countsAsVote = selectedStoreManually || (selectedStoreID == Store.unknownID && suggestedStoreID == nil)
                 let wasSuggested = suggestedStoreID == selectedStoreID

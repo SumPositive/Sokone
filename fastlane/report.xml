@@ -5,22 +5,17 @@
     
     
       
-      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.000206">
+      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.00020599999697878957">
         
       </testcase>
     
       
-      <testcase classname="fastlane.lanes" name="1: capture_screenshots" time="332.011915">
+      <testcase classname="fastlane.lanes" name="1: app_store_connect_api_key" time="0.002003000001423061">
         
       </testcase>
     
       
-      <testcase classname="fastlane.lanes" name="2: Switch to ios compose_screenshots lane" time="0.000243">
-        
-      </testcase>
-    
-      
-      <testcase classname="fastlane.lanes" name="3: cd .. &amp;&amp; xcrun swift Scripts/StoreScreenshots/compose.swift" time="80.178114">
+      <testcase classname="fastlane.lanes" name="2: deliver" time="28.27108400000725">
         
       </testcase>
     
