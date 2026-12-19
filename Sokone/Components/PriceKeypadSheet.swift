@@ -41,16 +41,21 @@ struct PriceKeypadField: View {
     var body: some View {
         // 記録フォームで計算した税込支払額をそのまま使う
         let amount = paymentTotal.map(yen)
+        let capacityDetail = paymentTotal.flatMap { input.capacityBreakdown(paymentTotal: $0) }
         return Button(action: openSheet) {
             // 大きな文字で2行に分かれたときも、金額は右端にそろえる
             AZAdaptiveControlRow {
                 Text(paymentTitle)
             } control: {
                 if let amount {
-                    decimalText(amount)
-                        .font(amountFont)
-                        .monospacedDigit()
-                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        decimalText(amount)
+                            .font(amountFont)
+                            .foregroundStyle(Color.accentColor)
+                        // 容量を入力した記録だけ、価格の直下に参考値を表示する
+                        if let capacityDetail { CapacityPriceCaption(text: capacityDetail) }
+                    }
+                    .monospacedDigit()
                 } else {
                     // 金額が空のときは、編集できることが伝わるアイコンと案内を出す
                     Label("金額を入れる", systemImage: "square.and.pencil")
@@ -155,11 +160,11 @@ private enum PriceKeypadLayout: CustomPresentationDetent {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.dynamicTypeSize))
         let rowHeight = max(initialRowHeight, UIFontMetrics(forTextStyle: .body).scaledValue(for: initialRowHeight, compatibleWith: traits))
         let headerAllowance: CGFloat = 68
-        let required = headerAllowance + (6 + keypadRows) * rowHeight + 5 * cellSpacing + verticalGaps
+        let required = headerAllowance + (7 + keypadRows) * rowHeight + 6 * cellSpacing + verticalGaps
 
-        // 標準の入力セル5行とテンキーを優先し、余裕があれば背後の商品名を見せる
+        // 標準の入力セル6行とテンキーを優先し、余裕があれば背後の商品名を見せる
         let productNameAllowance: CGFloat = 132
-        let minimum = headerAllowance + (5 + keypadRows) * minimumRowHeight + 4 * cellSpacing + verticalGaps
+        let minimum = headerAllowance + (6 + keypadRows) * minimumRowHeight + 5 * cellSpacing + verticalGaps
         let maximumInitialHeight = max(minimum, context.maxDetentValue - productNameAllowance)
         return min(required.rounded(.up), maximumInitialHeight, context.maxDetentValue)
     }
@@ -265,6 +270,14 @@ private struct PriceInputRow: Layout {
 }
 
 private struct PriceKeypadSheet: View {
+    // 空欄は画面に表示せず、読み上げには「未入力」を使う
+    private var emptyValue: String { String(localized: "未入力") }
+
+    private enum HelpTopic: Hashable {
+        case priceInput
+        case capacity
+    }
+
     private enum Field: String, CaseIterable {
         case price = "表示価格"
         case points = "ポイント値引き"
@@ -272,6 +285,7 @@ private struct PriceKeypadSheet: View {
         case discount = "％値引き"
         case taxRate = "税率"
         case payment = "実質価格（税込）"
+        case capacity = "容量"
 
         var step: PriceCalculationStep? {
             switch self {
@@ -279,7 +293,7 @@ private struct PriceKeypadSheet: View {
             case .reduction: .reduction
             case .discount: .discount
             case .taxRate: .tax
-            case .price, .payment: nil
+            case .price, .payment, .capacity: nil
             }
         }
 
@@ -312,7 +326,7 @@ private struct PriceKeypadSheet: View {
     @State private var replace = true
     @State private var dragID = UUID().uuidString
     @State private var dropTarget: Field?
-    @State private var showingHelp = false
+    @State private var helpTopic: HelpTopic?
     @State private var paymentNotesHeight: CGFloat = 0
     @State private var calculationCache = LastComputedValue<PriceCalculationRequest, Result<PriceResult, Error>>()
     private let title: LocalizedStringKey
@@ -337,12 +351,12 @@ private struct PriceKeypadSheet: View {
     }
 
     private var fields: [Field] {
-        [.price] + calculationRows + [.payment]
+        [.price] + calculationRows + [.payment, .capacity]
     }
 
-    // 金額の小数入力は、表示価格と実質価格だけに適用する
+    // 金額と容量は同じ小数入力の桁数を使う
     private var isPriceField: Bool { selected == .price || selected == .payment }
-    private var acceptsDecimal: Bool { isPriceField || selected == .discount }
+    private var acceptsDecimal: Bool { isPriceField || selected == .discount || selected == .capacity }
 
     private var taxRate: Int? {
         guard let rate = yenInput(taxRateInput), rate <= PriceEntryLimits.maximumTaxRate else { return nil }
@@ -376,6 +390,10 @@ private struct PriceKeypadSheet: View {
         // 小数点まで入力した状態で閉じても、その前の金額で計算・保存する
         if input.price.last == "." { input.price.removeLast() }
         if input.directPrice.last == "." { input.directPrice.removeLast() }
+        if let capacity = input.comparisonCapacity {
+            let number = capacity.last == "." ? String(capacity.dropLast()) : capacity
+            input.comparisonCapacity = unsignedDecimal(number).map { 0 < $0 } == true ? number : nil
+        }
         if let taxRate { input.rate = taxRate }
         if let index = input.basicAdjustmentIndex(for: .percentage), input.adjustments[index].input.last == "." {
             input.adjustments[index].input.removeLast()
@@ -421,7 +439,7 @@ private struct PriceKeypadSheet: View {
                             .minimumScaleFactor(0.75)
                             .accessibilityAddTraits(.isHeader)
                         Button {
-                            showingHelp = true
+                            helpTopic = .priceInput
                         } label: {
                             Image(systemName: "questionmark.circle")
                                 .foregroundStyle(.secondary)
@@ -433,9 +451,14 @@ private struct PriceKeypadSheet: View {
                     }
                 }
             }
-            .navigationDestination(isPresented: $showingHelp) {
+            .navigationDestination(item: $helpTopic) { topic in
                 // 戻っても同じ入力値と選択欄を使う
-                HelpTextPage(title: "価格入力のヘルプ", text: helpText)
+                switch topic {
+                case .priceInput:
+                    HelpTextPage(title: "価格入力のヘルプ", text: helpText)
+                case .capacity:
+                    HelpTextPage(title: "容量のヘルプ", text: capacityHelpText)
+                }
             }
         }
         .interactiveDismissDisabled(confirmableInput == nil)
@@ -454,7 +477,7 @@ private struct PriceKeypadSheet: View {
     private var helpText: LocalizedStringKey {
         """
         **入力手順**
-        表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。実質価格で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
+        表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。容量は任意で、入力すると実質価格を容量で割った値を表示します。容量で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
 
         **計算順**
         値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
@@ -472,6 +495,18 @@ private struct PriceKeypadSheet: View {
         return max(PriceKeypadLayout.minimumRowHeight, available / (inputRows + PriceKeypadLayout.keypadRows))
     }
 
+    private var capacityHelpText: LocalizedStringKey {
+        """
+        **容量の入力**
+        容量が変わる商品を比較できます。内容量や本数、個数を数字だけで入力します。入力は任意です。同じ商品を比べるときは、毎回同じ単位で入力してください。
+
+        **換算結果の見方**
+        実質価格540円で、250gの商品なら「250」を入力します。「÷ 250 = 2.16円」と表示され、1gあたり2.16円と分かります。6本入りなら「6」を入力すると、1本あたりの金額が分かります。
+
+        容量で割った値は比較用の表示です。保存する価格やグラフ、「買いどき」の計算には元の価格を使います。
+        """
+    }
+
     private func scrollableInputRows(cellHeight: CGFloat) -> some View {
         // 大きな文字などで収まらない場合も、入力欄だけをスクロールできる
         ScrollViewReader { scroll in
@@ -483,6 +518,7 @@ private struct PriceKeypadSheet: View {
                             reorderableRow(field, height: cellHeight).id(field)
                         }
                         paymentTotal(height: cellHeight).id(Field.payment)
+                        capacityRow(height: cellHeight).id(Field.capacity)
                     }
                     // 注意文の分を先に確保し、セルやキーの間に空きができないようにする
                     VStack(spacing: 0) { paymentNotes }
@@ -497,7 +533,7 @@ private struct PriceKeypadSheet: View {
 
     private func priceKeypad(rowHeight: CGFloat) -> some View {
         NumericKeypad(decimalKeyEnabled: acceptsDecimal && (replace || !value(for: selected).contains(".")),
-                      trailingKey: .next(disabled: selected == .payment && !canConfirm),
+                      trailingKey: .next(disabled: selected == .capacity && !canConfirm),
                       onClear: clearSelectedField,
                       fixedKeyHeight: rowHeight,
                       keySpacing: PriceKeypadLayout.keypadSpacing,
@@ -506,7 +542,7 @@ private struct PriceKeypadSheet: View {
 
     private func priceCell(height: CGFloat) -> some View {
         let amount = enteredPriceDisplay(.price)
-        return selectorRow(.price, value: amount ?? "—", hasAmount: amount != nil, height: height) {
+        return selectorRow(.price, value: amount ?? emptyValue, hasAmount: amount != nil, height: height) {
             if !isDirect || selected == .price {
                 TaxBasisSelector(selection: draft.tax, onSelect: setTaxBasis)
             }
@@ -517,14 +553,15 @@ private struct PriceKeypadSheet: View {
         let active = selected == .taxRate
         let rate = displayValue(.taxRate)
         let amount = (try? calculation.get())?.taxAmount
-        let taxDisplay = amount.map { yenWithCents($0) } ?? "—"
+        let taxDisplay = amount.map { yenWithCents($0) } ?? emptyValue
         return Button {
             select(.taxRate)
         } label: {
             priceInputRow {
                 calculationLabel("消費税", symbol: "plus")
                 if !isDirect || active {
-                    inputValue("税率 \(rate)", active: active)
+                    inputValue(rate == emptyValue ? emptyValue : "税率 \(rate)", active: active,
+                               hasAmount: rate != emptyValue)
                 }
                 inputValue(taxDisplay, active: false, hasAmount: amount != nil)
             }
@@ -590,7 +627,7 @@ private struct PriceKeypadSheet: View {
         let spokenValue: String
         if let discount {
             spokenValue = "\(value)、値引額 \(discount)"
-        } else if let taxBasis, taxBasis == .including, value != "—" {
+        } else if let taxBasis, taxBasis == .including, value != emptyValue {
             spokenValue = "\(value)（\(taxBasis.rawValue)）"
         } else {
             spokenValue = value
@@ -602,10 +639,10 @@ private struct PriceKeypadSheet: View {
                 calculationLabel(field.title, symbol: "minus")
                 // ％値引きの行だけ中央に率を表示する
                 if field == .discount {
-                    inputValue(value, active: active)
+                    inputValue(value, active: active, hasAmount: value != emptyValue)
                 }
                 inputValue(discount ?? value, active: discount == nil && active,
-                           hasAmount: discount.map { $0 != "—" } ?? (yenInput(self.value(for: field)) != nil))
+                           hasAmount: discount.map { $0 != emptyValue } ?? (yenInput(self.value(for: field)) != nil))
             }
             .padding(.horizontal, 10)
             .frame(minHeight: height)
@@ -678,12 +715,23 @@ private struct PriceKeypadSheet: View {
     private func inputValue(_ value: String, active: Bool, hasAmount: Bool = false) -> some View {
         // 入力先だけを強調し、選択状態が変わっても数値の位置を保つ
         let color: Color = active ? .black : (hasAmount ? .primary : .secondary)
-        return decimalText(value)
-            .monospacedDigit()
-            .foregroundStyle(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(active ? Color.white : Color.clear, in: Capsule())
+        return Group {
+            if value == emptyValue {
+                // 空欄でも値の位置と入力中の背景を保つ
+                Color.clear
+                    .frame(width: 14, height: 14)
+                    .accessibilityHidden(true)
+            } else {
+                decimalText(value)
+                    .monospacedDigit()
+                    .foregroundStyle(color)
+            }
+        }
+        // 選択中のカプセルは空欄でも入力位置が分かる大きさにする
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(minWidth: active ? 48 : nil, minHeight: active ? 32 : nil)
+        .background(active ? Color.white : Color.clear, in: Capsule())
     }
 
     private func paymentTotal(height: CGFloat) -> some View {
@@ -691,7 +739,7 @@ private struct PriceKeypadSheet: View {
         let total = (try? calculation.get()).map { yen($0.total) }
         let entered = enteredPriceDisplay(.payment)
         // 直接入力を始めるまでは、選択中も計算済みの支払額を表示する
-        let amount = (active ? entered ?? total : total) ?? "—"
+        let amount = (active ? entered ?? total : total) ?? emptyValue
         // 旧記録の直接入力では、編集している額がポイント払い後の残額であることを示す
         let title: Text = active && isDirect && draft.directAfterPoints ? Text("ポイント払い後") : Field.payment.title
         // 計算結果と確定した税込額の入力を同じ行に置く
@@ -712,6 +760,40 @@ private struct PriceKeypadSheet: View {
         .accessibilityLabel(title)
         .accessibilityValue(amount)
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func capacityRow(height: CGFloat) -> some View {
+        let active = selected == .capacity
+        let capacity = value(for: .capacity)
+        let result = (try? calculation.get()).flatMap { calculationInput.pricePerCapacity(paymentTotal: $0.total) }
+        let resultText = result.map(yen) ?? emptyValue
+        return priceInputRow {
+            HStack(spacing: 4) {
+                calculationLabel("容量", symbol: "divide")
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                panelHelpButton("容量のヘルプ") { helpTopic = .capacity }
+            }
+            inputValue(capacity.isEmpty ? emptyValue : capacity, active: active, hasAmount: !capacity.isEmpty)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            inputValue(resultText, active: false, hasAmount: result != nil)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: height)
+        // ヘルプと入力欄を別のボタンにし、ヘルプを開いても入力先を変えない
+        .background {
+            Button { select(.capacity) } label: {
+                Color.clear.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("容量")
+            .accessibilityValue(capacity.isEmpty ? emptyValue : "\(capacity) = \(resultText)")
+            .accessibilityAddTraits(active ? .isSelected : [])
+        }
+        .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder
@@ -736,18 +818,18 @@ private struct PriceKeypadSheet: View {
     private var discountDisplay: String {
         guard let index = draft.basicAdjustmentIndex(for: .percentage),
               let result = try? calculation.get(),
-              let line = result.lines.first(where: { $0.adjustmentID == draft.adjustments[index].id }) else { return "—" }
+              let line = result.lines.first(where: { $0.adjustmentID == draft.adjustments[index].id }) else { return emptyValue }
         return yenWithCents(-line.amount)
     }
 
     private func displayValue(_ field: Field) -> String {
-        if field == .taxRate { return taxRateInput.isEmpty ? "入力 %" : "\(taxRateInput)%" }
+        if field == .taxRate { return taxRateInput.isEmpty ? emptyValue : "\(taxRateInput)%" }
         let value = value(for: field)
         // 入力がないときも、％値引きの欄だと分かるように単位を表示する
         if field == .discount {
-            return value.isEmpty ? "ー％" : "\(value)%"
+            return value.isEmpty ? emptyValue : "\(value)%"
         }
-        return yenInput(value).map { yen($0) } ?? "—"
+        return yenInput(value).map { yen($0) } ?? emptyValue
     }
 
     private func enteredPriceDisplay(_ field: Field) -> String? {
@@ -759,6 +841,7 @@ private struct PriceKeypadSheet: View {
 
     private func value(for field: Field) -> String {
         if field == .payment { return isDirect ? draft.directPrice : "" }
+        if field == .capacity { return draft.comparisonCapacity ?? "" }
         guard !isDirect else { return "" }
         switch field {
         case .price: return draft.price
@@ -770,6 +853,10 @@ private struct PriceKeypadSheet: View {
     }
 
     private func update(_ amount: String) {
+        if selected == .capacity {
+            draft.comparisonCapacity = amount.isEmpty ? nil : amount
+            return
+        }
         if selected == .payment {
             // 選択しただけでは消さず、支払額の入力を始めた時点で切り替える
             if !isDirect {
@@ -841,7 +928,7 @@ private struct PriceKeypadSheet: View {
     private func next() {
         let order = fields
         guard let index = order.firstIndex(of: selected) else { return }
-        // 実質価格まで進んだら、下矢印と同じ処理でシートを閉じる
+        // 容量まで進んだら、下矢印と同じ処理でシートを閉じる
         if index == order.count - 1 {
             closeSheet()
         } else {
@@ -884,7 +971,7 @@ private struct PriceKeypadSheet: View {
             combined = base.isEmpty && digits == "00" ? "0" : base + digits
         }
         // 金額は小数第2位と入力上限を確認し、収まる場合だけ反映する
-        let allowed = isPriceField
+        let allowed = isPriceField || selected == .capacity
             ? PriceEntryLimits.allowsPriceInput(combined)
             : PriceEntryLimits.allowsInput(combined, maximum: selected.maximumInput, decimal: acceptsDecimal)
         guard allowed else { return }

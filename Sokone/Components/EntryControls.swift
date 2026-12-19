@@ -231,6 +231,19 @@ struct ProductSummary: View {
     }
 }
 
+// 記録入力・一覧・グラフの詳細で容量換算の表示を揃える
+struct CapacityPriceCaption: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .oneLineName()
+    }
+}
+
 /// 商品一覧と記録一覧で、並べ替えボタンの外観と選択状態の表示を揃える
 struct SortControls<Option: Hashable>: View {
     @Environment(\.colorScheme) private var colorScheme

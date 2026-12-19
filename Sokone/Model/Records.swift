@@ -224,11 +224,23 @@ final class PriceRecord {
     }
     var taxInclusiveUnitPrice: Decimal { taxInclusiveTotal / Decimal(quantity) }
 
+    // 容量換算は記録した容量と税込支払総額から求める
+    var capacityBreakdown: String? { input?.capacityBreakdown(paymentTotal: taxInclusiveTotal) }
+
     // 旧記録に数量がある場合も、商品1点分の税込価格で比較する
     var comparablePrice: Decimal? { 0 < quantity ? taxInclusiveUnitPrice : nil }
 
     // 商品一覧と価格の推移で、買い値に使える購入記録の条件を揃える
     var hasComparablePurchase: Bool { wasPurchased == true && 0 < quantity }
+
+    // 同じ商品の履歴から、最後に購入した記録の容量だけを引き継ぐ
+    static func latestPurchasedCapacity(in records: [PriceRecord]) -> String? {
+        let purchase = records.lazy.filter(\.hasComparablePurchase)
+            .max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
+        guard let capacity = purchase?.input?.comparisonCapacity,
+              let amount = unsignedDecimal(capacity), 0 < amount else { return nil }
+        return capacity
+    }
 }
 
 // 保存形式の版。初回リリースの形を V1 とし、以後の変更は新しい版と移行計画で行う

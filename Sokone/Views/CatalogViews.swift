@@ -304,6 +304,7 @@ struct CatalogHome: View {
         let purchases: Int
         let latestDay: Int?
         let price: Decimal?
+        let capacityDetail: String?
     }
 
     @Environment(\.modelContext) private var context
@@ -447,7 +448,8 @@ struct CatalogHome: View {
                 }
                 ForEach(rows) { row in
                     if let product = activeByID[row.id] {
-                        productButton(product, price: row.price, isReordering: productEditMode.isEditing)
+                        productButton(product, price: row.price, capacityDetail: row.capacityDetail,
+                                      isReordering: productEditMode.isEditing)
                             .listRowInsets(compactRowInsets)
                     }
                 }
@@ -564,6 +566,8 @@ struct CatalogHome: View {
                 Text("直近の買い値")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    // 見出しには商品行の価格と同じ右余白を使う
+                    .padding(.trailing, ProductNamePriceLayout.priceTrailingInset)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
@@ -643,8 +647,11 @@ struct CatalogHome: View {
         }
         return products.map { product in
             let summary = history[product.id]
+            // 容量は買い値に使う購入記録だけから読み出す
+            let purchase = summary?.latestPurchase
             return ProductRow(id: product.id, purchases: summary?.purchases ?? 0,
-                              latestDay: summary?.latestDay, price: summary?.latestPurchase?.comparablePrice)
+                              latestDay: summary?.latestDay, price: purchase?.comparablePrice,
+                              capacityDetail: purchase?.capacityBreakdown)
         }
     }
 
@@ -715,7 +722,10 @@ struct CatalogHome: View {
     }
 
     @ViewBuilder
-    private func productButton(_ product: Product, price: Decimal?, isReordering: Bool = false) -> some View {
+    private func productButton(_ product: Product, price: Decimal?, capacityDetail: String? = nil,
+                               isReordering: Bool = false) -> some View {
+        let memo = product.memo.flatMap { $0.isEmpty ? nil : $0 }
+        let visibleCapacity = isReordering ? nil : capacityDetail
         let content = VStack(alignment: .leading, spacing: 2) {
             if isReordering {
                 Text(product.name).font(.headline).oneLineName()
@@ -725,16 +735,29 @@ struct CatalogHome: View {
                     Text(product.name).font(.headline).oneLineName()
                     if !product.archived { catalogPrice(price) }
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                        .frame(width: ProductNamePriceLayout.chevronWidth, alignment: .trailing)
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
-                .frame(minHeight: 44)
+                // 換算があるときは、行の高さを確保したまま商品名と価格を少し下に寄せる
+                .padding(.bottom, visibleCapacity == nil ? 0 : 4)
+                .frame(minHeight: 44, alignment: visibleCapacity == nil ? .center : .bottom)
             }
-            if let memo = product.memo, !memo.isEmpty {
-                // メモは買い値の下でセル幅いっぱいに折り返す
-                Text(memo).font(.footnote).foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if memo != nil || visibleCapacity != nil {
+                // 容量換算はメモと同じ行の右端に置き、買い値の表示幅とは分ける
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let memo {
+                        Text(memo).font(.footnote).foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let visibleCapacity {
+                        CapacityPriceCaption(text: visibleCapacity)
+                            .layoutPriority(1)
+                            .padding(.trailing, ProductNamePriceLayout.priceTrailingInset)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -751,7 +774,7 @@ struct CatalogHome: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("\(product.name)の価格の推移"))
-            .accessibilityValue(Text(verbatim: [price.map(yen), product.memo]
+            .accessibilityValue(Text(verbatim: [price.map(yen), memo, visibleCapacity]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "、")))
         }
     }
@@ -761,8 +784,9 @@ struct CatalogHome: View {
         (price.map { yenText($0) } ?? Text(verbatim: ""))
             .font(.subheadline.weight(.semibold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.55)
-            .padding(.horizontal, 12)
-            .frame(minWidth: 100, minHeight: 44)
+            .padding(.leading, 8)
+            .padding(.trailing, ProductNamePriceLayout.priceInset)
+            .frame(minWidth: 100, alignment: .trailing)
             // 商品行全体で遷移するため、金額は文字だけで表示する
             .foregroundStyle(.primary)
             .layoutPriority(1)
@@ -813,7 +837,9 @@ struct CatalogHome: View {
         let priorRate = product.priceTaxRate == nil
             ? history.filter { !$0.isDirect }.sorted { ($1.day, $1.createdAt) < ($0.day, $0.createdAt) }
                 .lazy.compactMap { $0.input?.rate }.first : nil
-        return PriceEditor(product: product, priorStore: priorStore, priorRate: priorRate, recordsPurchase: true) { EmptyView() }
+        return PriceEditor(product: product, priorStore: priorStore, priorRate: priorRate,
+                           priorCapacity: PriceRecord.latestPurchasedCapacity(in: history),
+                           recordsPurchase: true) { EmptyView() }
     }
 }
 
@@ -1829,7 +1855,12 @@ private struct SettingsView: View {
 /// 商品一覧の行で、商品名・金額・矢印を並べる。
 /// 商品名を最小まで縮めても1行に入らないときだけ、金額を2行目の右端へ送る
 private struct ProductNamePriceLayout: Layout {
-    private let spacing: CGFloat = 8
+    private static let columnSpacing: CGFloat = 8
+    static let chevronWidth: CGFloat = 12
+    static let priceInset: CGFloat = 2
+    // 矢印側の余白を詰め、価格と換算の右端を同じ位置に揃える
+    static let priceTrailingInset = chevronWidth + columnSpacing + priceInset
+    private let spacing = ProductNamePriceLayout.columnSpacing
     // 商品名の oneLineName() と同じ縮小率
     private let minimumNameScale: CGFloat = 0.5
 

@@ -188,6 +188,19 @@ struct PriceInput: Codable, Equatable {
     var directAfterPoints = false
     var directRedeemed = ""
     var directEarned = ""
+    // 価格の比較に使う任意の容量。旧記録では空欄として読み込む
+    var comparisonCapacity: String?
+
+    func pricePerCapacity(paymentTotal: Decimal) -> Decimal? {
+        guard let comparisonCapacity, let capacity = unsignedDecimal(comparisonCapacity), 0 < capacity else { return nil }
+        return paymentTotal / capacity
+    }
+
+    func capacityBreakdown(paymentTotal: Decimal) -> String? {
+        guard let comparisonCapacity, let result = pricePerCapacity(paymentTotal: paymentTotal) else { return nil }
+        // 容量は数値だけにし、割った結果は円で表示する
+        return String(localized: "÷ \(comparisonCapacity) = \(yen(result))")
+    }
 
     // 基本の値引きは店頭表示の税区分にかかわらず、消費税を足す前に置く
     static func standardAdjustments() -> [Adjustment] {

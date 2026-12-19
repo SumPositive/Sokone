@@ -46,6 +46,7 @@ struct ProductDetail: View {
             ? history.lazy.filter { !$0.isDirect }.compactMap { $0.input?.rate }.first : nil
         let storePrices = storePrices()
         PriceEditor(product: product, priorStore: priorStore, priorRate: priorRate,
+                    priorCapacity: PriceRecord.latestPurchasedCapacity(in: history),
                     onRecordSaved: showSavedRecord) {
             Section {
                 NavigationLink(value: Page.overview) {
@@ -438,6 +439,7 @@ struct ChartDayDetails<RecordContent: View>: View {
     var comparison: PriceHistoryChart.Comparison? = nil
     var comparisonStoreName: String? = nil
     var comparisonMemo: String? = nil
+    var comparisonCapacityDetail: String? = nil
     var comparisonPhotos: [RecordPhotoReference] = []
     var onRemoveComparisonPhoto: ((RecordPhotoReference) -> Void)? = nil
     @ViewBuilder let recordContent: (PriceRecord, ChartDayDetailRow) -> RecordContent
@@ -453,7 +455,8 @@ struct ChartDayDetails<RecordContent: View>: View {
                 RecordPhotoAccessoryRow(record: record) {
                     recordContent(record, ChartDayDetailRow(
                         title: Text(storeNames[record.storeID] ?? Store.unknownName), memo: record.memo,
-                        price: history.prices[record.id], wasPurchased: record.wasPurchased
+                        price: history.prices[record.id], wasPurchased: record.wasPurchased,
+                        capacityDetail: record.capacityBreakdown
                     ))
                 }
             }
@@ -461,7 +464,8 @@ struct ChartDayDetails<RecordContent: View>: View {
                 // 編集中のメモも保存済みの記録と同じ行で全文表示する
                 RecordPhotoAccessoryRow(references: comparisonPhotos, onRemove: onRemoveComparisonPhoto) {
                     ChartDayDetailRow(title: comparisonTitle, memo: comparisonMemo,
-                                      price: comparison.price, wasPurchased: comparison.wasPurchased)
+                                      price: comparison.price, wasPurchased: comparison.wasPurchased,
+                                      capacityDetail: comparisonCapacityDetail)
                 }
             }
         }
@@ -480,6 +484,7 @@ struct ChartDayDetailRow: View {
     let memo: String?
     let price: Decimal?
     let wasPurchased: Bool?
+    let capacityDetail: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -491,6 +496,11 @@ struct ChartDayDetailRow: View {
                                  wasPurchased: wasPurchased, font: .body)
                     .layoutPriority(1)
             }
+            // 容量換算を独立した行に置き、金額の行の横幅に影響させない
+            if price != nil, let capacityDetail {
+                CapacityPriceCaption(text: capacityDetail)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
             // メモは店名と価格の下でセルの横幅を使い、改行も含めて全文を表示する
             if let memo, !memo.isEmpty {
                 Text(verbatim: memo)
@@ -498,6 +508,48 @@ struct ChartDayDetailRow: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+private struct LatestPurchaseAmountLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (width, sizes) = measure(subviews, proposedWidth: proposal.width)
+        let height = sizes.enumerated().reduce(CGFloat.zero) { height, item in
+            height + gap(before: item.offset) + item.element.height
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (_, sizes) = measure(subviews, proposedWidth: bounds.width)
+        let hasCapacity = 2 < subviews.count
+        var y = bounds.minY
+        for (index, size) in sizes.enumerated() {
+            y += gap(before: index)
+            let x = hasCapacity && index != 0 ? bounds.maxX - size.width : bounds.minX
+            subviews[index].place(at: CGPoint(x: x, y: y),
+                                  proposal: ProposedViewSize(width: size.width, height: nil))
+            y += size.height
+        }
+    }
+
+    private func measure(_ subviews: Subviews, proposedWidth: CGFloat?) -> (CGFloat, [CGSize]) {
+        // 見出しと金額だけで横幅を決め、換算はその幅に収める
+        let amountProposal = ProposedViewSize(width: proposedWidth, height: nil)
+        var sizes = subviews.prefix(2).map { $0.sizeThatFits(amountProposal) }
+        let width = sizes.map(\.width).max() ?? 0
+        if 2 < subviews.count {
+            sizes.append(subviews[2].sizeThatFits(ProposedViewSize(width: width, height: nil)))
+        }
+        return (width, sizes)
+    }
+
+    private func gap(before index: Int) -> CGFloat {
+        switch index {
+        case 1: 3
+        case 2: 1
+        default: 0
         }
     }
 }
@@ -568,7 +620,7 @@ struct PurchasePriceHistory: View {
         let history = historyCache.snapshot(for: records)
         let reference = historyCache.reference(for: history, through: recordToday)
         // 買い値は全履歴から購入済みの最新記録を選ぶ
-        let latestPurchase = history.records.first(where: \.hasComparablePurchase).flatMap { history.prices[$0.id] }
+        let latestPurchase = history.records.first(where: \.hasComparablePurchase)
         let storeNames = Dictionary(uniqueKeysWithValues: stores.map { ($0.id, $0.name) })
         // 全件を並べ替えた結果から、先頭の表示範囲を順に広げる
         let orderedRows = sortedRows(in: history)
@@ -595,7 +647,8 @@ struct PurchasePriceHistory: View {
             }
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    chartSummary(latestPurchase: latestPurchase, reference: reference)
+                    chartSummary(latestPurchase: latestPurchase.flatMap { history.prices[$0.id] },
+                                 capacityDetail: latestPurchase?.capacityBreakdown, reference: reference)
                     RecentPriceChart(history: history, reference: reference) {
                         selectedChartDays = $0
                     }
@@ -621,7 +674,7 @@ struct PurchasePriceHistory: View {
             }) { row in
                 recordListRow(row, storeName: storeNames[row.record.storeID] ?? Store.unknownName)
                 // 上下の余白を詰めて、一度に多くの記録を見られるようにする
-                .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+                .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 3, trailing: 20))
             }
         }
         .listStyle(.insetGrouped)
@@ -710,7 +763,7 @@ struct PurchasePriceHistory: View {
         return "\(records.count)件"
     }
 
-    private func chartSummary(latestPurchase: Decimal?, reference: PriceTrendReference) -> some View {
+    private func chartSummary(latestPurchase: Decimal?, capacityDetail: String?, reference: PriceTrendReference) -> some View {
         let colors = SokonePalette(colorScheme: colorScheme)
         // 購入記録がない場合も見出しと金額欄の高さを保つ
         let latestAmount = latestPurchase.map { yenText($0) } ?? Text(verbatim: " ")
@@ -718,17 +771,23 @@ struct PurchasePriceHistory: View {
             if let ceiling = reference.buyTimeCeiling {
                 // 左右が1行ずつ表示できる、最も大きな共通フォントを使う
                 ViewThatFits(in: .horizontal) {
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .body, colors: colors)
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .subheadline, colors: colors)
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .footnote, colors: colors)
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .caption2, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, capacityDetail: capacityDetail,
+                                 ceiling: ceiling, font: .body, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, capacityDetail: capacityDetail,
+                                 ceiling: ceiling, font: .subheadline, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, capacityDetail: capacityDetail,
+                                 ceiling: ceiling, font: .footnote, colors: colors)
+                    pricePairRow(latestAmount: latestAmount, capacityDetail: capacityDetail,
+                                 ceiling: ceiling, font: .caption2, colors: colors)
                     // どれも入らない大きな文字では、本文の大きさから幅に合わせて縮める
-                    pricePairRow(latestAmount: latestAmount, ceiling: ceiling, font: .body, colors: colors, scalesToFit: true)
+                    pricePairRow(latestAmount: latestAmount, capacityDetail: capacityDetail,
+                                 ceiling: ceiling, font: .body, colors: colors, scalesToFit: true)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 3) {
+                LatestPurchaseAmountLayout {
                     Text("直近の買い値").font(.caption).foregroundStyle(.secondary).oneLineName()
                     latestAmount.font(.title2.bold()).monospacedDigit().oneLineName()
+                    if let capacityDetail { CapacityPriceCaption(text: capacityDetail) }
                 }
             }
         }
@@ -738,15 +797,16 @@ struct PurchasePriceHistory: View {
         .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func pricePairRow(latestAmount: Text, ceiling: Decimal, font: Font, colors: SokonePalette,
+    private func pricePairRow(latestAmount: Text, capacityDetail: String?, ceiling: Decimal, font: Font, colors: SokonePalette,
                               scalesToFit: Bool = false) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+            LatestPurchaseAmountLayout {
                 // 見出しは大きな文字でも金額より大きくならないよう、文字サイズの上限を設ける
                 Text("直近の買い値").font(.caption).foregroundStyle(.secondary)
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge).oneLineName()
                 // 共通の金額表示に揃え、小数点と小数部だけを小さくする
                 pairAmount(latestAmount, font: font, scalesToFit: scalesToFit)
+                if let capacityDetail { CapacityPriceCaption(text: capacityDetail) }
             }
             VStack(alignment: .trailing, spacing: 3) {
                 // 算出に使った記録の件数にかかわらず同じ見出しを表示する
@@ -814,7 +874,11 @@ struct PurchasePriceHistory: View {
         let memo = row.record.memo?.split(whereSeparator: \.isNewline).joined(separator: " ") ?? ""
         let storeAndMemo = memo.isEmpty ? storeName : "\(storeName)　\(memo)"
         let hasPhoto = !row.record.photoReferences.isEmpty
-        let photoHeight: CGFloat = 28
+        let photoHitHeight: CGFloat = 28
+        let accessoryWidth: CGFloat = 28
+        let accessoryInset: CGFloat = 6
+        // 換算には入力画面と同じ、保存済みの税込支払総額を使う
+        let capacityDetail = row.price == nil ? nil : row.record.capacityBreakdown
         return Button {
             recordDestination = RecordDestination(id: row.id)
         } label: {
@@ -826,27 +890,42 @@ struct PurchasePriceHistory: View {
                     recordPriceLabel(row.price.map { yenText($0) } ?? Text(verbatim: "—"),
                                      wasPurchased: row.record.wasPurchased)
                         .layoutPriority(1)
+                }
+                // 価格と容量換算の右端を揃え、矢印と写真を右端にまとめる
+                .padding(.trailing, accessoryWidth)
+                .overlay(alignment: .trailing) {
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
+                        .frame(width: accessoryWidth, alignment: .trailing)
                         .accessibilityHidden(true)
+                        .allowsHitTesting(false)
                 }
-                Text(verbatim: storeAndMemo)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, minHeight: hasPhoto ? photoHeight : 0, alignment: .leading)
-                    .padding(.trailing, hasPhoto ? 44 : 0)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: storeAndMemo)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // 容量換算は店舗名の行に置き、1行目の金額には幅を使わない
+                    if let capacityDetail {
+                        CapacityPriceCaption(text: capacityDetail).layoutPriority(1)
+                    }
+                }
+                .padding(.trailing, accessoryWidth)
             }
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottomTrailing) {
-            // 2行目の右端に独立したボタンを置き、タップで編集に遷移しないようにする
+            // 写真ボタンを2行目の下端に揃え、行の高さには加えない
             if hasPhoto {
-                RecordPhotoButton(record: row.record, height: photoHeight)
+                RecordPhotoButton(record: row.record, height: photoHitHeight, alignment: .bottomLeading,
+                                  leadingInset: accessoryInset)
+                    // 操作幅は右のセル余白で確保し、価格欄の幅を譲らない
+                    .offset(x: RecordPhotoButton.hitWidth - accessoryWidth)
             }
         }
     }

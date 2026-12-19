@@ -3,6 +3,22 @@ import XCTest
 @testable import Sokone
 
 final class PriceCalculatorTests: XCTestCase {
+    func testComparisonCapacityIsOptionalAndDoesNotChangeThePaymentTotal() throws {
+        var input = PriceInput(mode: .direct, directPrice: "540")
+        let payment = try PriceCalculator.calculate(input).total
+        XCTAssertNil(input.pricePerCapacity(paymentTotal: payment))
+        input.comparisonCapacity = "0"
+        XCTAssertNil(input.pricePerCapacity(paymentTotal: payment))
+
+        // 容量は価格と一緒に保存され、価格そのものは変わらない
+        input.comparisonCapacity = "2.5"
+        let encoded = try JSONEncoder().encode(input.selectedInput)
+        let saved = try JSONDecoder().decode(PriceInput.self, from: encoded)
+        XCTAssertEqual(saved.comparisonCapacity, "2.5")
+        XCTAssertEqual(saved.pricePerCapacity(paymentTotal: payment), 216)
+        XCTAssertEqual(try PriceCalculator.calculate(saved).total, payment)
+    }
+
     func testStoredVersionsKeepTheirTaxAndDiscountRounding() throws {
         var input = PriceInput()
         input.price = "101"

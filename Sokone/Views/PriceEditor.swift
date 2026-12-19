@@ -74,7 +74,8 @@ struct PriceEditor<AdditionalContent: View>: View {
     @State private var historyCache = PriceHistoryCache()
     @State private var calculationCache = LastComputedValue<PriceCalculationRequest, Result<PriceResult, Error>>()
 
-    init(product: Product? = nil, priorStore: Store? = nil, priorRate: Int? = nil, record: PriceRecord? = nil,
+    init(product: Product? = nil, priorStore: Store? = nil, priorRate: Int? = nil, priorCapacity: String? = nil,
+         record: PriceRecord? = nil,
          recordsPurchase: Bool = false,
          onRecordSaved: @escaping (PriceRecord) -> Void = { _ in },
          @ViewBuilder additionalContent: @escaping () -> AdditionalContent) {
@@ -111,6 +112,8 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
         // 保存済みの税率がない商品では、その商品の直近の自動計算を使う
         if let rate = product?.priceTaxRate ?? priorRate { initial.rate = rate }
+        // 新規入力の容量は前回購入から引き継ぎ、編集時は記録自体の値を使う
+        initial.comparisonCapacity = priorCapacity
         let initialInput = record?.input ?? initial
         _input = State(initialValue: initialInput)
         _initialDraft = State(initialValue: Draft(storeID: storeID, day: RecordDay.key(date),
@@ -254,6 +257,9 @@ struct PriceEditor<AdditionalContent: View>: View {
                                                 comparison: comparison.draft,
                                                 comparisonStoreName: record.map { _ in store?.name ?? Store.unknownName },
                                                 comparisonMemo: record == nil ? nil : memo,
+                                                comparisonCapacityDetail: (try? calculation.get()).flatMap {
+                                                    input.capacityBreakdown(paymentTotal: $0.total)
+                                                },
                                                 comparisonPhotos: photos, onRemoveComparisonPhoto: { reference in
                                                     // 比較中の添付は、記録を保存するまで下書きだけを変更する
                                                     photos.removeAll { $0.id == reference.id }
@@ -582,14 +588,14 @@ struct PriceEditor<AdditionalContent: View>: View {
                     if !preparingRecord && product != nil {
                         Button("記録する", systemImage: "plus.circle", action: beginEstimateRecord)
                     }
-                    Button("仮入力を消去", action: clearEstimate)
+                    Button("仮入力を消去") { clearEstimate() }
                         .foregroundStyle(.secondary)
                 }
             }
         case .failure(let error):
             Section(isEstimate ? "仮入力の結果" : "計算結果") {
                 Text(error.localizedDescription).foregroundStyle(.red)
-                if isEstimate { Button("仮入力を消去", action: clearEstimate).foregroundStyle(.secondary) }
+                if isEstimate { Button("仮入力を消去") { clearEstimate() }.foregroundStyle(.secondary) }
             }
         }
     }
@@ -709,6 +715,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 current.day != day || current.storeID != selectedStoreID
                     || (current.wasPurchased == true) != wasPurchased
                     || (wasPurchased && current.comparablePrice != result.taxInclusiveUnitPrice)
+                    // 容量だけの変更も、商品一覧の買い値欄に反映する
+                    || (wasPurchased && current.capacityBreakdown != input.capacityBreakdown(paymentTotal: result.total))
             } ?? true
             // 追加・間引き・店舗設定を一括で保存する
             let savedRecord = try context.performCatalogMutation(affectsCatalog ? .records : []) { mutation -> PriceRecord in
@@ -760,7 +768,7 @@ struct PriceEditor<AdditionalContent: View>: View {
             if isEstimate {
                 // 店舗設定の保存有無にかかわらず、確定した価格記録を一覧へ通知する
                 onRecordSaved(savedRecord)
-                clearEstimate()
+                clearEstimate(adding: savedRecord)
                 didSave = true
             } else {
                 dismiss()
@@ -799,13 +807,16 @@ struct PriceEditor<AdditionalContent: View>: View {
         }
     }
 
-    private func clearEstimate() {
+    private func clearEstimate(adding savedRecord: PriceRecord? = nil) {
         // 税区分や入力欄の並びは残し、今回の値だけを消す
         var next = PriceInput()
         next.mode = input.mode
         next.tax = input.tax
         next.rate = input.rate
         next.adjustments = input.storePricing().adjustments
+        // 保存直後は一覧への反映を待たず、今回の記録も含めて次の容量を決める
+        let updatedHistory = savedRecord.map { records + [$0] } ?? records
+        next.comparisonCapacity = PriceRecord.latestPurchasedCapacity(in: updatedHistory)
         input = next
         date = .now
         wasPurchased = false

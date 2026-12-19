@@ -10,6 +10,28 @@ final class DataIntegrityTests: XCTestCase {
     private enum SimulatedError: Error { case failure }
 
     @MainActor
+    func testCapacityDefaultUsesTheLatestPurchasedRecord() throws {
+        let product = Product(name: "天然水")
+        func makePrice(day: Int, capacity: String?, purchased: Bool) throws -> PriceRecord {
+            var input = PriceInput(mode: .direct, directPrice: "540")
+            input.comparisonCapacity = capacity
+            let record = try PriceRecord(productID: product.id, storeID: Store.unknownID, day: day,
+                                         input: input, result: PriceCalculator.calculate(input))
+            record.wasPurchased = purchased
+            return record
+        }
+
+        let older = try makePrice(day: 20261210, capacity: "6", purchased: true)
+        let latest = try makePrice(day: 20261211, capacity: "8", purchased: true)
+        let observation = try makePrice(day: 20261212, capacity: "12", purchased: false)
+        // 後から価格だけを記録しても、購入時の容量を引き継ぐ
+        XCTAssertEqual(PriceRecord.latestPurchasedCapacity(in: [observation, older, latest]), "8")
+
+        let noCapacity = try makePrice(day: 20261213, capacity: nil, purchased: true)
+        XCTAssertNil(PriceRecord.latestPurchasedCapacity(in: [noCapacity, observation, latest, older]))
+    }
+
+    @MainActor
     func testLocationInferenceSkipsPlacesUsedForTwoStoresOnMultipleDays() {
         let main = UUID()
         let other = UUID()

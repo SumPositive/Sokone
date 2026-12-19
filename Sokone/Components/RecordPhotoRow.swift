@@ -358,29 +358,35 @@ struct RecordPhotoAccessoryRow<Content: View>: View {
 }
 
 struct RecordPhotoButton: View {
+    static let hitWidth: CGFloat = 44
     let references: [RecordPhotoReference]
     let onRemove: ((RecordPhotoReference) -> Void)?
     let height: CGFloat
     let alignment: Alignment
+    let leadingInset: CGFloat
     @State private var showingPhoto = false
 
-    init(record: PriceRecord, height: CGFloat = 44) {
-        self.init(references: record.photoReferences, onRemove: nil, height: height, alignment: .trailing)
+    init(record: PriceRecord, height: CGFloat = 44, alignment: Alignment = .trailing, leadingInset: CGFloat = 0) {
+        self.init(references: record.photoReferences, onRemove: nil, height: height, alignment: alignment,
+                  leadingInset: leadingInset)
     }
 
     fileprivate init(references: [RecordPhotoReference], onRemove: ((RecordPhotoReference) -> Void)?,
-                     height: CGFloat = 44, alignment: Alignment = .center) {
+                     height: CGFloat = 44, alignment: Alignment = .center, leadingInset: CGFloat = 0) {
         self.references = references
         self.onRemove = onRemove
         self.height = height
         self.alignment = alignment
+        self.leadingInset = leadingInset
     }
 
     var body: some View {
         Button { showingPhoto = true } label: {
             Label("添付した写真を表示", systemImage: "photo")
                 .labelStyle(.iconOnly)
-                .frame(width: 44, height: height, alignment: alignment)
+                // タップ領域を保ったまま、アイコンを金額の近くに置けるようにする
+                .padding(.leading, leadingInset)
+                .frame(width: Self.hitWidth, height: height, alignment: alignment)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -397,6 +403,7 @@ private struct RecordPhotoGallery: View {
     @Environment(\.dismiss) private var dismiss
     @State private var references: [RecordPhotoReference]
     @State private var selectedID: String?
+    @State private var zoomedPhotoID: String?
     @State private var confirmingRemoval = false
     @State private var selectedDetent: PresentationDetent = .medium
 
@@ -419,7 +426,10 @@ private struct RecordPhotoGallery: View {
                     LazyHStack(spacing: 0) {
                         ForEach(references) { reference in
                             RecordPhotoPreview(reference: reference, capturedImage: recentCaptures[reference.id],
-                                               isSelected: selectedID == reference.id)
+                                               isSelected: selectedID == reference.id) { zoomed in
+                                guard selectedID == reference.id else { return }
+                                zoomedPhotoID = zoomed ? reference.id : nil
+                            }
                                 .containerRelativeFrame([.horizontal, .vertical])
                                 .id(reference.id)
                         }
@@ -430,6 +440,11 @@ private struct RecordPhotoGallery: View {
                 // スワイプと矢印で同じ写真IDを使い、ページの切り替えを一か所で管理する
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: $selectedID)
+                // 拡大中のドラッグは写真の移動に使い、通常倍率ならスワイプで次の写真へ進む
+                .scrollDisabled(zoomedPhotoID != nil && zoomedPhotoID == selectedID)
+                .onChange(of: selectedID) { _, id in
+                    if zoomedPhotoID != id { zoomedPhotoID = nil }
+                }
                 if 1 < references.count, let selectedIndex {
                     pageControls(index: selectedIndex)
                 }
@@ -521,6 +536,7 @@ private struct RecordPhotoPreview: View {
     let reference: RecordPhotoReference
     let capturedImage: UIImage?
     let isSelected: Bool
+    let onZoomChange: (Bool) -> Void
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedImage: UIImage?
@@ -535,13 +551,7 @@ private struct RecordPhotoPreview: View {
     var body: some View {
         Group {
             if let photo = loadedImage ?? capturedImage {
-                GeometryReader { size in
-                    Image(uiImage: photo)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: size.size.width, height: size.size.height)
-                        .accessibilityLabel("記録に添付した写真")
-                }
+                ZoomableRecordPhoto(image: photo, isSelected: isSelected, onZoomChange: onZoomChange)
             } else if isLoading {
                 ProgressView("写真を読み込み中")
             } else {
@@ -582,6 +592,121 @@ private struct RecordPhotoPreview: View {
             }
         default:
             Button("再読み込み") { reloadCount += 1 }
+        }
+    }
+}
+
+// ピンチの中心を保って拡大し、拡大中は写真をドラッグして見渡せるようにする
+private struct ZoomableRecordPhoto: UIViewRepresentable {
+    let image: UIImage
+    let isSelected: Bool
+    let onZoomChange: (Bool) -> Void
+
+    func makeUIView(context: Context) -> PhotoScrollView {
+        PhotoScrollView(frame: .zero)
+    }
+
+    func updateUIView(_ view: PhotoScrollView, context: Context) {
+        view.onZoomChange = onZoomChange
+        view.show(image)
+        // 矢印で別の写真に移った場合も、元の写真は初期倍率に戻す
+        if !isSelected { view.setZoomScale(1, animated: false) }
+    }
+
+    final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
+        private let photoView = UIImageView()
+        private var fittedViewport: CGSize = .zero
+        private var isZoomed = false
+        var onZoomChange: ((Bool) -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            delegate = self
+            minimumZoomScale = 1
+            maximumZoomScale = 4
+            contentInsetAdjustmentBehavior = .never
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            panGestureRecognizer.isEnabled = false
+            photoView.contentMode = .scaleAspectFit
+            addSubview(photoView)
+
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            addGestureRecognizer(doubleTap)
+            isAccessibilityElement = true
+            accessibilityLabel = String(localized: "記録に添付した写真")
+            accessibilityTraits = [.image, .adjustable]
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        func show(_ image: UIImage) {
+            guard photoView.image !== image else { return }
+            if photoView.image?.size != image.size { fittedViewport = .zero }
+            photoView.image = image
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let viewport = bounds.size
+            guard viewport != fittedViewport,
+                  let imageSize = photoView.image?.size,
+                  0 < min(viewport.width, viewport.height, imageSize.width, imageSize.height) else { return }
+
+            fittedViewport = viewport
+            setZoomScale(1, animated: false)
+            let scale = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+            photoView.frame = CGRect(origin: .zero, size: CGSize(width: imageSize.width * scale, height: imageSize.height * scale))
+            contentSize = photoView.frame.size
+            centerPhoto()
+            contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photoView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerPhoto()
+            let zoomed = 1.01 < zoomScale
+            guard zoomed != isZoomed else { return }
+            isZoomed = zoomed
+            panGestureRecognizer.isEnabled = zoomed
+            // レイアウト中にSwiftUIの状態を変更しない
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isZoomed == zoomed else { return }
+                self.onZoomChange?(zoomed)
+            }
+        }
+
+        private func centerPhoto() {
+            let horizontal = max(0, (bounds.width - photoView.frame.width) / 2)
+            let vertical = max(0, (bounds.height - photoView.frame.height) / 2)
+            contentInset = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            // 縮小して収まる倍率に戻したら、写真を表示領域の中央に置く
+            if !isZoomed { contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top) }
+        }
+
+        @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
+            if isZoomed {
+                setZoomScale(minimumZoomScale, animated: true)
+                return
+            }
+            let point = gesture.location(in: photoView)
+            let size = CGSize(width: bounds.width / 2, height: bounds.height / 2)
+            zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                            width: size.width, height: size.height), animated: true)
+        }
+
+        override func accessibilityIncrement() {
+            setZoomScale(min(maximumZoomScale, zoomScale + 1), animated: true)
+        }
+
+        override func accessibilityDecrement() {
+            setZoomScale(max(minimumZoomScale, zoomScale - 1), animated: true)
         }
     }
 }

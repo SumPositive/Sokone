@@ -105,7 +105,9 @@ final class SokoneUITests: XCTestCase {
         XCTAssertTrue(total.waitForExistence(timeout: 15), "新しい記録の価格入力シートが開きませんでした")
         total.tap()
         for digit in ["6", "0", "8"] { app.buttons[digit].tap() }
-        // 実質価格から「次へ」で入力を確定して記録画面に戻る
+        // 実質価格の次は容量。空欄のまま進み、価格だけを確定する
+        app.buttons["次へ"].tap()
+        XCTAssertTrue(app.buttons["容量"].isSelected)
         app.buttons["次へ"].tap()
 
         XCTAssertTrue(app.navigationBars["新しい記録"].waitForExistence(timeout: 10))
