@@ -121,7 +121,7 @@ struct RecordPhotoRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Text("写真")
+                Text("写真").font(.body.weight(.medium))
                 Button { showingHelp = true } label: {
                     Image(systemName: "questionmark.circle")
                         .foregroundStyle(.secondary)
@@ -168,12 +168,12 @@ struct RecordPhotoRow: View {
             if !items.isEmpty { attachSelection(items) }
         }
         .sheet(isPresented: $showingHelp) {
-            HelpTextSheet(text: """
+            HelpTextSheet(title: "写真のヘルプ", text: """
                 **写真を添付する**
                 撮影した写真はiOSの「写真」アプリに保存されます。「写真から選ぶ」では、保存済みの写真を選べます。1件の記録に通常は1枚、プレミアムでは最大5枚添付できます。
 
                 **写真を表示・取り外す**
-                サムネイルをタップすると写真を表示します。記録の編集中は、写真シート右上の「解除」で、表示中の写真の添付を外せます。「写真」アプリから元の写真を削除すると、記録から表示できなくなります。表示には対象の写真へのアクセス許可が必要です。
+                サムネイルをタップして写真を開き、ピンチやダブルタップで拡大・縮小できます。複数の写真はスワイプや下の矢印、ドットで切り替えます。記録の編集中は、写真シート右上の「解除」で、表示中の写真の添付を外せます。「写真」アプリから元の写真を削除すると、記録から表示できなくなります。表示には対象の写真へのアクセス許可が必要です。
 
                 **iCloud写真とバックアップ**
                 バックアップを新しい端末で読み込んだあとも、同じiCloudアカウントの「iCloud写真」に元の写真があれば表示できます。底値メモとバックアップには参照だけを保存します。
@@ -213,9 +213,10 @@ struct RecordPhotoRow: View {
             Button("撮影", systemImage: "camera", action: openCamera)
             Button("写真から選ぶ", systemImage: "photo.on.rectangle") { showingPicker = true }
         } label: {
-            Label("写真を追加", systemImage: "plus.circle")
+            // 商品一覧と同じ塗りつぶしの追加ボタンを使う
+            Label("写真を追加", systemImage: "plus.circle.fill")
                 .labelStyle(.iconOnly)
-                .font(.title3)
+                .font(.title2)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -401,6 +402,7 @@ private struct RecordPhotoGallery: View {
     let recentCaptures: [String: UIImage]
     let onRemove: ((RecordPhotoReference) -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var references: [RecordPhotoReference]
     @State private var selectedID: String?
     @State private var zoomedPhotoID: String?
@@ -436,6 +438,8 @@ private struct RecordPhotoGallery: View {
                     }
                     .scrollTargetLayout()
                 }
+                // 写真の表示幅は保ち、周囲の余白だけを落ち着いた背景にする
+                .background(SokonePalette(colorScheme: colorScheme).controlSurface)
                 .scrollIndicators(.hidden)
                 // スワイプと矢印で同じ写真IDを使い、ページの切り替えを一か所で管理する
                 .scrollTargetBehavior(.paging)
@@ -445,11 +449,12 @@ private struct RecordPhotoGallery: View {
                 .onChange(of: selectedID) { _, id in
                     if zoomedPhotoID != id { zoomedPhotoID = nil }
                 }
-                if 1 < references.count, let selectedIndex {
-                    pageControls(index: selectedIndex)
+                // スワイプ中に選択が一時的に外れても写真の高さを保つ
+                if 1 < references.count {
+                    pageControls
                 }
             }
-            .sokoneCanvasBackground(Color(uiColor: .systemBackground))
+            .sokoneCanvasBackground()
             .navigationTitle("写真")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -461,6 +466,7 @@ private struct RecordPhotoGallery: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     if onRemove != nil {
                         Button("解除") { confirmingRemoval = true }
+                            .disabled(selectedIndex == nil)
                             .tint(.red)
                             .accessibilityLabel("表示中の写真の添付を外す")
                     }
@@ -478,39 +484,46 @@ private struct RecordPhotoGallery: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func pageControls(index: Int) -> some View {
-        HStack(spacing: 4) {
-            Button { selectPhoto(at: index - 1) } label: {
-                Label("前の写真", systemImage: "chevron.backward")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+    private var pageControls: some View {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let index = selectedIndex
+        return HStack(spacing: 4) {
+            SheetStepButton(forward: false, label: Text("前の写真")) {
+                if let index { selectPhoto(at: index - 1) }
             }
-            .disabled(index == 0)
+            .disabled(index == nil || index == 0)
 
-            // 写真の下のドットで現在位置を示し、読み上げでも何枚目か分かるようにする
-            HStack(spacing: 7) {
+            // ドットから直接移動でき、選択位置は色と長さの両方で示す
+            HStack(spacing: 0) {
                 ForEach(references.indices, id: \.self) { position in
-                    Circle()
-                        .fill(position == index ? Color.accentColor : Color.secondary.opacity(0.35))
-                        .frame(width: 7, height: 7)
+                    let selected = position == index
+                    Button {
+                        selectPhoto(at: position)
+                    } label: {
+                        Capsule()
+                            .fill(selected ? colors.skyText : Color.secondary.opacity(0.5))
+                            .frame(width: selected ? 18 : 8, height: 8)
+                            .frame(maxWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("写真の位置")
+                    .accessibilityValue("\(references.count)枚中\(position + 1)枚目")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("写真の位置")
-            .accessibilityValue("\(references.count)枚中\(index + 1)枚目")
+            .frame(maxWidth: CGFloat(references.count) * 44)
 
-            Button { selectPhoto(at: index + 1) } label: {
-                Label("次の写真", systemImage: "chevron.forward")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            SheetStepButton(forward: true, label: Text("次の写真")) {
+                if let index { selectPhoto(at: index + 1) }
             }
-            .disabled(index == references.count - 1)
+            .disabled(index == nil || index == references.count - 1)
         }
-        .buttonStyle(.borderless)
-        .font(.footnote.weight(.semibold))
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(colors.controlSurface, in: Capsule())
+        .padding(.top, 6)
+        .padding(.horizontal, 6)
     }
 
     private func selectPhoto(at index: Int) {
@@ -637,6 +650,8 @@ private struct ZoomableRecordPhoto: UIViewRepresentable {
             isAccessibilityElement = true
             accessibilityLabel = String(localized: "記録に添付した写真")
             accessibilityTraits = [.image, .adjustable]
+            // VoiceOverでも拡大と縮小の操作を案内する
+            accessibilityHint = String(localized: "上下にスワイプして拡大・縮小できます")
         }
 
         required init?(coder: NSCoder) { return nil }
@@ -692,21 +707,27 @@ private struct ZoomableRecordPhoto: UIViewRepresentable {
 
         @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
             if isZoomed {
-                setZoomScale(minimumZoomScale, animated: true)
+                setZoomScale(minimumZoomScale, animated: !UIAccessibility.isReduceMotionEnabled)
                 return
             }
             let point = gesture.location(in: photoView)
             let size = CGSize(width: bounds.width / 2, height: bounds.height / 2)
             zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
-                            width: size.width, height: size.height), animated: true)
+                            width: size.width, height: size.height), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+
+        // 読み上げる時点の倍率を伝え、拡大中の文字列生成を避ける
+        override var accessibilityValue: String? {
+            get { Double(zoomScale).formatted(.percent.precision(.fractionLength(0))) }
+            set { super.accessibilityValue = newValue }
         }
 
         override func accessibilityIncrement() {
-            setZoomScale(min(maximumZoomScale, zoomScale + 1), animated: true)
+            setZoomScale(min(maximumZoomScale, zoomScale + 1), animated: !UIAccessibility.isReduceMotionEnabled)
         }
 
         override func accessibilityDecrement() {
-            setZoomScale(max(minimumZoomScale, zoomScale - 1), animated: true)
+            setZoomScale(max(minimumZoomScale, zoomScale - 1), animated: !UIAccessibility.isReduceMotionEnabled)
         }
     }
 }

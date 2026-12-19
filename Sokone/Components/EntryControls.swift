@@ -8,6 +8,9 @@ import UIKit
 
 // 空色は操作と価格、レモン色はタグ、ミント色は買いどきに使う
 struct SokonePalette {
+    // 白文字を載せる主要操作の青をテンキーと記録追加で揃える
+    static let actionBlue = Color(red: 0.04, green: 0.34, blue: 0.68)
+
     let colorScheme: ColorScheme
 
     static let canvas = Color(uiColor: UIColor { traits in
@@ -251,6 +254,8 @@ struct SortControls<Option: Hashable>: View {
     let selection: Option
     let ascending: Bool?
     let title: (Option) -> LocalizedStringKey
+    // 商品一覧は片手で押しやすい高さを指定できる
+    var minimumButtonHeight: CGFloat = 28
     let onSelect: (Option) -> Void
 
     var body: some View {
@@ -276,7 +281,7 @@ struct SortControls<Option: Hashable>: View {
                     .foregroundStyle(selected ? colors.skyText : Color.primary)
                     .padding(.horizontal, 4)
                     // ラベルの上下に少し余裕を持たせ、大きな文字では高さを広げる
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: minimumButtonHeight)
                     .background {
                         RoundedRectangle(cornerRadius: 8)
                             .fill(selected ? colors.skySelection : colors.controlSurface)
@@ -304,23 +309,35 @@ struct OneLineNameField: View {
     let title: String
     @Binding var text: String
     var prompt: Text?
+    // フォーカスは呼び出し元が管理し、名前欄の見た目だけを共通化する
+    var isFocused = false
+    var hasError = false
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
     @State private var available: CGFloat = 0
     @State private var natural: CGFloat = 0
 
     var body: some View {
         let scale = 0 < available && available < natural ? max(0.5, available / natural) : 1
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let border = hasError ? Color.red : (isFocused ? colors.skyText : Color.clear)
+        let shape = RoundedRectangle(cornerRadius: 10)
         TextField(title, text: $text, prompt: prompt)
-            .font(.system(size: bodySize * scale))
+            .textFieldStyle(.plain)
+            .font(.system(size: bodySize * scale, weight: .medium))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
             // 元の大きさで書いたときの幅を測り、欄の幅との比で縮める
             .background(alignment: .leading) {
                 Text(text)
-                    .font(.system(size: bodySize))
+                    .font(.system(size: bodySize, weight: .medium))
                     .fixedSize()
                     .hidden()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width + 4 } action: { natural = $0 }
             }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .background(colors.skyBackground, in: shape)
+            .overlay { shape.strokeBorder(border, lineWidth: 1.5).allowsHitTesting(false) }
     }
 }
 
@@ -465,6 +482,96 @@ private struct ExpandingMemoInput: UIViewRepresentable {
             if field.text != value { field.text = value }
             textView.invalidateIntrinsicContentSize()
         }
+    }
+}
+
+// 商品一覧と価格の推移で、淡い背景でも読みやすい見出しを使う
+struct CatalogHeading: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        Text(title).font(.subheadline.weight(.semibold))
+            .foregroundStyle(SokonePalette(colorScheme: colorScheme).skyText)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// 店舗とタグの編集一覧で、商品数と編集先への矢印を同じ位置に揃える
+struct CatalogManagementLabel: View {
+    let name: String
+    var detail: String = ""
+    let productCount: Int
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                if !detail.isEmpty {
+                    Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text("\(productCount)件")
+                .font(.footnote.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(colors.skyText)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(colors.skyBackground, in: Capsule())
+                .fixedSize()
+                .accessibilityLabel("\(productCount)件の商品")
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+    }
+}
+
+// アーカイブの説明と切り替えは別々の操作にし、文字が大きいときは折り返す
+struct CatalogArchiveRow: View {
+    @Binding var archived: Bool
+    let showHelp: () -> Void
+    private let title: LocalizedStringKey = "アーカイブ（非表示にする）"
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            Button(action: showHelp) {
+                Image(systemName: "questionmark.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("アーカイブのヘルプ")
+            Spacer(minLength: 0)
+            Toggle(title, isOn: $archived).labelsHidden().fixedSize()
+        }
+        .frame(minHeight: 48)
+    }
+}
+
+// 削除は保存や編集から離し、記録と同じ赤いゴミ箱で示す
+struct CatalogDeleteButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Label(title, systemImage: "trash")
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -730,7 +837,8 @@ private struct NumberEntrySheet: View {
             if !input.isEmpty { input.removeLast() }
         case .digit(let digit): append(String(digit))
         case .auxiliary(let value): append(value)
-        case .next, .toggleSign: break
+        // この入力欄は符号の反転を使わない
+        case .toggleSign: break
         }
     }
 
@@ -816,28 +924,93 @@ struct Chip: View {
     }
 }
 
-private struct HelpTextContent: View {
-    let text: LocalizedStringKey
+// カレンダーと写真の前後移動は、端でも同じ位置にボタンを保つ
+struct SheetStepButton: View {
+    let forward: Bool
+    let label: Text
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        // シートとシート内のページで説明本文の文字と余白を揃える。
-        // ダークでも読みやすいよう、本文の大きさで主要な文字色を使い、行間を少し空ける
-        Text(text)
-            .font(.body)
-            .foregroundStyle(.primary)
-            .lineSpacing(4)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+        let colors = SokonePalette(colorScheme: colorScheme)
+        Button(action: action) {
+            Image(systemName: forward ? "chevron.forward" : "chevron.backward")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(enabled ? colors.skyText : Color.secondary)
+                .frame(width: 36, height: 36)
+                .background(enabled ? colors.skyBackground : Color.secondary.opacity(0.08), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+// 翻訳後の文章を見出しごとにまとめ、本文の改行や挿入した件数を保つ
+private struct HelpTextContent: View {
+    let text: LocalizedStringResource
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    private struct SectionText {
+        var heading: String?
+        var lines: [String] = []
+    }
+
+    private var sections: [SectionText] {
+        var resource = text
+        resource.locale = locale
+        var result: [SectionText] = []
+        for line in String(localized: resource).components(separatedBy: "\n") {
+            if 4 < line.count, line.hasPrefix("**"), line.hasSuffix("**") {
+                result.append(SectionText(heading: String(line.dropFirst(2).dropLast(2))))
+            } else {
+                // 見出しのない短いヘルプも同じカードに表示する
+                if result.isEmpty { result.append(SectionText()) }
+                result[result.count - 1].lines.append(line)
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let items = sections
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                VStack(alignment: .leading, spacing: 8) {
+                    if let heading = item.heading {
+                        Text(verbatim: heading)
+                            .font(.headline)
+                            .foregroundStyle(colors.skyText)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    Text(verbatim: item.lines.joined(separator: "\n").trimmingCharacters(in: .newlines))
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(colors.controlSurface, in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 
 struct HelpTextPage: View {
     let title: LocalizedStringKey
-    let text: LocalizedStringKey
+    let text: LocalizedStringResource
 
     var body: some View {
-        // 現在のシートの高さを使い、長い説明はスクロールで読む
+        // シート内の遷移では既存の戻るボタンと高さを使う
         ScrollView {
             HelpTextContent(text: text)
         }
@@ -849,46 +1022,44 @@ struct HelpTextPage: View {
 }
 
 struct HelpTextSheet: View {
-    let text: LocalizedStringKey
+    let title: LocalizedStringKey
+    let text: LocalizedStringResource
     @Environment(\.dismiss) private var dismiss
     @State private var contentHeight: CGFloat = 0
     @State private var selectedDetent = PresentationDetent.medium
 
     private var fittedDetent: PresentationDetent {
         guard 0 < contentHeight else { return .medium }
-        let screenHeight = UIScreen.main.bounds.height
-        return .height(min(contentHeight, screenHeight * 0.9))
+        // 本文の実測値にナビゲーションバーとハンドルの分を加える
+        return .height(min(contentHeight + 68, UIScreen.main.bounds.height * 0.9))
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.down")
-                        .imageScale(.large)
-                        .symbolRenderingMode(.hierarchical)
-                        .frame(width: 44, height: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .padding(.leading, 20)
-                .padding(.top, 8)
-                .accessibilityLabel("閉じる")
+        NavigationStack {
+            // 長い説明を読んでいる途中でも上端から閉じられる
+            ScrollView {
                 HelpTextContent(text: text)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        guard 0 < height else { return }
+                        contentHeight = height
+                        if selectedDetent != .large { selectedDetent = fittedDetent }
+                    }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 外枠を除いた説明の高さを測り、Packlin と同じように短いシートで開く
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                guard 0 < height else { return }
-                contentHeight = height + 24
-                if selectedDetent != .large { selectedDetent = fittedDetent }
+            .scrollBounceBehavior(.basedOnSize)
+            .sokoneCanvasBackground()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                }
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
         .presentationDetents([fittedDetent, .large], selection: $selectedDetent)
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
         .opaqueSheetBackground()
     }
 }
-

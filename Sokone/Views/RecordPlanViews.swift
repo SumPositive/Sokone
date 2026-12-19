@@ -6,7 +6,7 @@ import SwiftData
 import SwiftUI
 
 // 設定のヘルプで、上限に達した後の記録の入れ替えを説明する
-private let rollingRecordExplanation: LocalizedStringKey =
+private let rollingRecordExplanation: LocalizedStringResource =
     "上限に達した商品も、記録を入れ替えて使い続けられます。新しい記録を保存するたびに、その商品の最も古い1件を削除します。"
 
 // 購入前と利用中に同じ特典を表示し、写真の枚数はプランの上限に合わせる
@@ -115,6 +115,7 @@ struct RecordLimitSheet: View {
                 }
             }
             .sokoneListBackground()
+            .listSectionSpacing(.custom(12))
             .navigationTitle("記録の上限")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -131,7 +132,25 @@ struct RecordLimitSheet: View {
     }
 }
 
+// 設定の入口と利用プランの両方で、適用中のプランを示す
+struct CurrentPlanBadge: View {
+    let plan: RecordPlan
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        Text(plan.title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(colors.skyText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(colors.skySelection, in: Capsule())
+    }
+}
+
 struct RecordPlanSettings: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(RecordPlanStore.self) private var plans
     @Environment(\.modelContext) private var context
     // 記録は件数だけを数え、全件を読み込まない
@@ -154,7 +173,7 @@ struct RecordPlanSettings: View {
             }
         }
 
-        var text: LocalizedStringKey {
+        var text: LocalizedStringResource {
             switch self {
             case .limits:
                 """
@@ -162,7 +181,7 @@ struct RecordPlanSettings: View {
                 商品数と店舗数にはアーカイブ済みを含みません。記録数は全商品の合計です。記録の上限は商品ごとに適用され、保存期間の制限はありません。
 
                 **記録が上限に達したとき**
-                \(Text(rollingRecordExplanation))
+                \(String(localized: rollingRecordExplanation))
 
                 上限を超えてすでに保存されている記録は残ります。その商品に新しく記録を追加するには、記録を整理するか、上限の大きいプランを選んでください。
                 """
@@ -187,18 +206,19 @@ struct RecordPlanSettings: View {
                     } else {
                         Button {
                             // 現在のプランをタップすると、同じ画面内の選択欄へ移動する
-                            withAnimation { scroll.scrollTo(Anchor.planOptions, anchor: .top) }
+                            withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo(Anchor.planOptions, anchor: .top) }
                         } label: {
                             currentPlanLabel.contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityHint("プランを変更")
                     }
                     LabeledContent {
                         countLabel(activeProducts.count, limit: plans.plan.catalogLimit)
                     } label: {
                         HStack(spacing: 7) {
                             Text("商品数")
-                            panelHelpButton("件数と上限のヘルプ") { help = .limits }
+                            panelHelpButton("件数と上限のヘルプ", largeTarget: true) { help = .limits }
                         }
                     }
                     LabeledContent("店舗数") {
@@ -206,17 +226,24 @@ struct RecordPlanSettings: View {
                     }
                     LabeledContent("記録数") {
                         if plans.plan.recordLimitPerProduct != nil {
-                            Text("\(recordCount)件")
+                            // 合計件数を商品ごとの上限と比較しない
+                            Text("\(recordCount)件").monospacedDigit().foregroundStyle(Color.primary)
                         } else {
                             countLabel(recordCount, limit: nil)
                         }
                     }
                     if let limit = plans.plan.recordLimitPerProduct {
-                        LabeledContent("商品ごとの記録上限") { Text("\(limit)件") }
+                        LabeledContent("商品ごとの記録上限") {
+                            Text("\(limit)件").monospacedDigit().foregroundStyle(Color.primary)
+                        }
                     }
                 } footer: {
                     if plans.plan == .plus {
+                        // 購入後も利用できる機能を読みやすい大きさで示す
                         Text(premiumBenefits)
+                            .font(.footnote).foregroundStyle(Color.primary)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if plans.plan != .plus {
@@ -225,15 +252,22 @@ struct RecordPlanSettings: View {
                 Section {
                     HStack(spacing: 7) {
                         // 復元とヘルプは別々に操作できるようにする
-                        Button("購入を復元") {
+                        Button {
                             Task { notice = await plans.restore() }
+                        } label: {
+                            Label("購入を復元", systemImage: "arrow.clockwise")
+                                .labelStyle(.titleAndIcon)
+                                .font(.body.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .disabled(plans.isBusy || plans.isUsingDebugPlan)
-                        panelHelpButton("購入の復元のヘルプ") { help = .restore }
+                        panelHelpButton("購入の復元のヘルプ", largeTarget: true) { help = .restore }
                     }
                 }
             }
+            .listSectionSpacing(.custom(12))
         }
         .sokoneListBackground()
         .navigationTitle("利用プラン")
@@ -259,7 +293,9 @@ struct RecordPlanSettings: View {
     }
 
     private var currentPlanLabel: some View {
-        LabeledContent("現在のプラン") { Text(plans.plan.title) }
+        LabeledContent("現在のプラン") { CurrentPlanBadge(plan: plans.plan) }
+            .font(.headline)
+            .frame(minHeight: 44)
     }
 
     private var activeStoreCount: Int {
@@ -271,9 +307,20 @@ struct RecordPlanSettings: View {
     private func countLabel(_ count: Int, limit: Int?) -> some View {
         // 無制限のときは読み上げにも件数の単位を付ける
         if let limit {
-            Text("\(count) / \(limit)件")
+            // 追加枠がないときは色と記号の両方で知らせる
+            HStack(spacing: 5) {
+                if limit <= count {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel(limit < count ? Text("上限超過") : Text("上限に到達"))
+                }
+                Text("\(count) / \(limit)件")
+                    .fontWeight(limit <= count ? .semibold : .regular)
+                    .monospacedDigit().foregroundStyle(Color.primary)
+            }
         } else {
             Text("\(count) / 無制限")
+                .monospacedDigit().foregroundStyle(Color.primary)
                 .accessibilityLabel(Text("\(count)件（件数制限なし）"))
         }
     }
@@ -285,14 +332,16 @@ struct RecordPlanSettings: View {
             planButton(.advertising)
             PlusPurchaseRow()
         } header: {
-            panelHeading("プランを変更")
+            CatalogHeading("プランを変更")
         }
     }
 
     @ViewBuilder
     private func planButton(_ option: RecordPlan) -> some View {
         if plans.plan == option {
+            // 現在のプランはタップ不要の行として色と丸チェックで区別する
             PlanOption(title: option.title, detail: option.planAllowance, selected: true)
+                .listRowBackground(SokonePalette(colorScheme: colorScheme).skyBackground)
         } else {
             Button {
                 // プラン変更で既存件数が上限を超える場合は、追加条件を案内する
@@ -391,28 +440,34 @@ private struct PlusPurchaseRow: View {
 }
 
 private struct PlanOption: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: LocalizedStringKey
     var detail: LocalizedStringKey?
     var detailColor: Color = .secondary
     var selected = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.semibold))
-                if let detail {
-                    Text(detail).font(.footnote).foregroundStyle(detailColor)
+        let colors = SokonePalette(colorScheme: colorScheme)
+        // チェックを見出し行に置き、説明には横幅をすべて使う
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title).font(.headline)
+                    .foregroundStyle(selected ? Color.primary : colors.skyText)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(colors.skyText)
+                        .accessibilityHidden(true)
                 }
             }
-            Spacer(minLength: 0)
-            // 選択中のプランだけ、行の右端にチェックを表示する
-            if selected {
-                Image(systemName: "checkmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityHidden(true)
+            if let detail {
+                Text(detail).font(.subheadline).foregroundStyle(selected ? Color.primary : detailColor)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])

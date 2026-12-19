@@ -153,10 +153,12 @@ private struct CatalogTagPanel: View {
     let onSelect: (TagFilter) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("catalogTagPanelRows") private var preferredRows = 3
-    @AppStorage("catalogTagPanelCollapsedRows") private var collapsedRows = 3
+    // 初回は商品が見えるように2行に抑え、調整済みの行数は維持する
+    @AppStorage("catalogTagPanelRows") private var preferredRows = 2
+    @AppStorage("catalogTagPanelCollapsedRows") private var collapsedRows = 2
     @State private var displayedRows: Int?
-    @State private var rowHeight = CompactCatalogSpacing.minimumHeight
+    // 初回の計測前もタグのタップ領域を確保する
+    @State private var rowHeight: CGFloat = 44
     @State private var contentHeight: CGFloat = 0
     @GestureState private var dragOffset: CGFloat = 0
     private let rowSpacing = CompactCatalogSpacing.vertical
@@ -266,7 +268,7 @@ private struct CatalogTagPanel: View {
     private func chip(_ title: String, filter: TagFilter, muted: Bool = false) -> some View {
         // 主画面では左右の内側余白を詰め、同じ行に収まりやすくする
         CatalogCapsule(title: title, selected: selection == filter, muted: muted,
-                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon, horizontalInset: 10) { onSelect(filter) }
+                       minHeight: 44, style: .lemon, horizontalInset: 10) { onSelect(filter) }
     }
 }
 
@@ -414,6 +416,14 @@ struct CatalogHome: View {
         let rows = catalogRows.filter { activeByID[$0.id] != nil }
         let archived = matching.filter(\.archived)
         return List {
+            // 検索と追加を先頭にまとめ、タグの表示行数に左右されないようにする
+            Section {
+                CatalogSearchBar(text: $search, focused: $searchFocused,
+                                 searchLabel: "商品名・メモで検索", addLabel: "商品追加",
+                                 onAdd: addProduct)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+                    .listRowBackground(colors.skyBackground)
+            }
             Section {
                 CatalogTagPanel(tags: tags, selection: tagFilter) { filter in
                     tagFilter = tagFilter == filter ? .all : filter
@@ -423,7 +433,8 @@ struct CatalogHome: View {
                 .listRowBackground(colors.tagBackground)
             } header: {
                 HStack(spacing: 7) {
-                    panelHeading("タグ")
+                    // タグの用途を見出しで伝える
+                    CatalogHeading("タグで絞る")
                     panelHelpButton("タグのヘルプ") {
                         searchFocused = false
                         showingTagHelp = true
@@ -434,12 +445,10 @@ struct CatalogHome: View {
                         showingTagManagement = true
                     }
                 }
-                // タグ見出しと、ナビゲーションバー・パネルとの間を詰める
-                .padding(.top, -16)
-                .padding(.bottom, -4)
+                .padding(.vertical, -4)
             }
             Section {
-                // 検索欄と商品行を同じセクションに入れ、ひとつのパネルにする
+                // 並べ替えと商品行を同じセクションに入れ、ひとつのパネルにする
                 productControls(showsPriceHeader: !rows.isEmpty && !productEditMode.isEditing)
                 if reorderError { Text("商品順を保存できませんでした").foregroundStyle(.red) }
                 if matching.isEmpty {
@@ -456,15 +465,18 @@ struct CatalogHome: View {
                 .onMove(perform: sortOrder == .manual ? { moveProducts($0, to: $1, in: rows.compactMap { activeByID[$0.id] }) } : nil)
             } header: {
                 HStack(spacing: 7) {
-                    panelHeading("商品")
+                    // 絞り込み結果の一覧を示す
+                    CatalogHeading("商品一覧")
                     panelHelpButton("商品登録のヘルプ") {
                         searchFocused = false
                         showingProductHelp = true
                     }
+                    // 検索やタグによる絞り込み後の通常商品の件数を示す
+                    Text("\(rows.count)件").font(.footnote).foregroundStyle(.secondary)
                     Spacer()
                     if sortOrder == .manual && (1 < rows.count || productEditMode.isEditing) {
                         Button(productEditMode.isEditing ? "完了" : "並べ替え", action: toggleProductEditMode)
-                            .font(.footnote)
+                            .font(.subheadline)
                             .buttonStyle(.borderless)
                     }
                 }
@@ -485,7 +497,7 @@ struct CatalogHome: View {
         .listStyle(.insetGrouped)
         .sokoneListBackground()
         .listSectionSpacing(8)
-        // タグパネルの上に既定の上余白を設けず、ナビゲーションバーの直下から始める
+        // 検索欄の上に既定の上余白を設けず、ナビゲーションバーの直下から始める
         .contentMargins(.top, 0, for: .scrollContent)
         // 見出しの既定の最小の高さをなくし、見出しを引き上げた分だけパネルも上がるようにする
         .environment(\.defaultMinListHeaderHeight, 0)
@@ -503,22 +515,22 @@ struct CatalogHome: View {
         }
         .sheet(isPresented: $showingTagHelp) {
             // 一覧の絞り込みとタグ編集の操作を案内する
-            HelpTextSheet(text: """
+            HelpTextSheet(title: "タグのヘルプ", text: """
                 **タグで絞り込む**
                 タグをタップすると、そのタグの商品だけを表示します。「すべて」で解除し、「タグなし」で未分類の商品を表示します。下のハンドルで行数を調整できます。
 
                 **タグを付ける・管理する**
-                商品編集の「タグ」で選びます。複数選択でき、名前を入力して「＋」で追加できます。「タグ」見出しの「編集」から名前の変更や削除ができます。
+                商品編集の「タグ」で選びます。複数選択でき、名前を入力して「＋」で追加できます。「タグで絞る」の右にある「編集」から名前の変更や削除ができます。
                 """)
         }
         .sheet(isPresented: $showingProductHelp) {
             // 商品の検索・並べ替えと価格を記録する操作を案内する
-            HelpTextSheet(text: """
+            HelpTextSheet(title: "商品登録のヘルプ", text: """
                 **商品を探す・追加する**
                 商品名やメモで検索できます。追加するには「＋」をタップし、商品名を16文字以内で入力して保存します。
 
                 **指定順で並べ替える**
-                「指定順」を選び、商品見出しの「並べ替え」をタップします。行の右端のハンドルを上下にドラッグし、「完了」をタップします。絞り込み中は表示中の商品だけを並べ替えられます。
+                「指定順」を選び、「商品一覧」の右にある「並べ替え」をタップします。行の右端のハンドルを上下にドラッグし、「完了」をタップします。絞り込み中は表示中の商品だけを並べ替えられます。
 
                 **価格を記録・比較する**
                 商品をタップして「価格の推移」を開き、「今日の価格を記録する」を選びます。商品名やタグは商品欄の編集ボタンから変更できます。
@@ -539,33 +551,14 @@ struct CatalogHome: View {
     }
 
     private func productControls(showsPriceHeader: Bool) -> some View {
-        let colors = SokonePalette(colorScheme: colorScheme)
-        let controlInset: CGFloat = 6
-        let backgroundVerticalInset: CGFloat = 2
         var rowInsets = compactRowInsets
-        // 白い外枠と空色の背景の間隔を上と左右でそろえる
-        rowInsets.top = rowInsets.leading - controlInset + backgroundVerticalInset
-        return VStack(alignment: .leading, spacing: 4) {
-            VStack(alignment: .leading, spacing: 4) {
-                CatalogSearchBar(text: $search, focused: $searchFocused,
-                                 searchLabel: "商品を探して無ければ追加", addLabel: "商品追加",
-                                 onAdd: addProduct)
-                sortControls
-            }
-            // 空色の背景から検索欄までの上余白を左右とそろえる
-            .padding(.top, controlInset - backgroundVerticalInset)
-            .background {
-                // 白い外枠に合わせて上側の角を丸め、下側は控えめにする
-                UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 12,
-                                       bottomTrailingRadius: 12, topTrailingRadius: 16)
-                    .fill(colors.skyBackground)
-                    .padding(.horizontal, -controlInset)
-                    .padding(.vertical, -backgroundVerticalInset)
-            }
+        rowInsets.top = 10
+        return VStack(alignment: .leading, spacing: 6) {
+            sortControls
             if showsPriceHeader {
                 Text("直近の買い値")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
                     // 見出しには商品行の価格と同じ右余白を使う
                     .padding(.trailing, ProductNamePriceLayout.priceTrailingInset)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -586,7 +579,8 @@ struct CatalogHome: View {
 
     private var sortControls: some View {
         SortControls(options: SortOrder.allCases, selection: sortOrder,
-                     ascending: sortOrder == .manual ? nil : sortAscending, title: { $0.title }) { option in
+                     ascending: sortOrder == .manual ? nil : sortAscending, title: { $0.title },
+                     minimumButtonHeight: 44) { option in
             // 指定順の移動は見出しのボタンで開始し、自動順だけ再タップで昇順と降順を切り替える
             let selected = sortOrder == option
             guard !selected || option != .manual else { return }
@@ -726,6 +720,8 @@ struct CatalogHome: View {
                                isReordering: Bool = false) -> some View {
         let memo = product.memo.flatMap { $0.isEmpty ? nil : $0 }
         let visibleCapacity = isReordering ? nil : capacityDetail
+        // アーカイブには買い値欄を設けない
+        let spokenPrice = product.archived ? nil : (price.map(yen) ?? String(localized: "購入履歴なし"))
         let content = VStack(alignment: .leading, spacing: 2) {
             if isReordering {
                 Text(product.name).font(.headline).oneLineName()
@@ -774,21 +770,24 @@ struct CatalogHome: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("\(product.name)の価格の推移"))
-            .accessibilityValue(Text(verbatim: [price.map(yen), memo, visibleCapacity]
+            .accessibilityValue(Text(verbatim: [spokenPrice, memo, visibleCapacity]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "、")))
         }
     }
 
     private func catalogPrice(_ price: Decimal?) -> some View {
-        // 購入記録のない商品も金額欄の幅を保ち、表示は空欄にする
-        (price.map { yenText($0) } ?? Text(verbatim: ""))
-            .font(.subheadline.weight(.semibold)).monospacedDigit()
-            .lineLimit(1).minimumScaleFactor(0.55)
+        // 購入前の商品は金額の代わりに状態を小さく表示する
+        Group {
+            if let price {
+                yenText(price).font(.headline).monospacedDigit().foregroundStyle(.primary)
+            } else {
+                Text("購入履歴なし").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+            .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.leading, 8)
             .padding(.trailing, ProductNamePriceLayout.priceInset)
             .frame(minWidth: 100, alignment: .trailing)
-            // 商品行全体で遷移するため、金額は文字だけで表示する
-            .foregroundStyle(.primary)
             .layoutPriority(1)
     }
 
@@ -844,12 +843,13 @@ struct CatalogHome: View {
 }
 
 // 各画面で見出しのヘルプボタンの外観をそろえる
-func panelHelpButton(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+func panelHelpButton(_ label: LocalizedStringKey, largeTarget: Bool = false, action: @escaping () -> Void) -> some View {
     Button(action: action) {
         Image(systemName: "questionmark.circle")
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .frame(width: 36, height: 32, alignment: .leading)
+            // 設定では隣の操作に触れにくいようヘルプ専用の幅を確保する
+            .frame(width: largeTarget ? 44 : 36, height: largeTarget ? 44 : 32, alignment: largeTarget ? .center : .leading)
             .contentShape(Rectangle())
     }
     .buttonStyle(.borderless)
@@ -862,7 +862,6 @@ struct ProductEditor: View {
     private static let barcodeLookupEnabled = false
     private static let nameLimit = 16
     private static let memoLimit = 200
-    private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(RecordPlanStore.self) private var recordPlans
@@ -939,17 +938,17 @@ struct ProductEditor: View {
         (1...Self.nameLimit).contains(clean(name).count) && !hasDuplicateName
     }
 
-    private var tagHelpText: LocalizedStringKey {
+    private var tagHelpText: LocalizedStringResource {
         """
         **既存のタグを付ける**
         タグ名をタップすると選択でき、もう一度タップすると外せます。一つの商品に複数のタグを付けられます。選び終えたら商品編集画面の「保存」をタップします。
 
         **新しいタグを登録して付ける**
-        「探して無ければ追加」の右にある「＋」をタップし、16文字以内のタグ名を入力して保存します。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
+        「タグ名で検索」の右にある「＋」をタップし、16文字以内のタグ名を入力して保存します。追加したタグは選択済みになるので、商品編集画面の「保存」をタップして登録と割り当てを確定します。
         """
     }
 
-    private var archiveHelpText: LocalizedStringKey {
+    private var archiveHelpText: LocalizedStringResource {
         """
         **アーカイブとは**
         しばらく買わない商品を通常の商品欄から外し、表示中の枠を空けられます。商品名やタグで引き続き探すことができ、価格履歴は「アーカイブ（非表示）」から商品を開いて確認できます。
@@ -963,8 +962,8 @@ struct ProductEditor: View {
         Group {
             if isPushed {
                 editorForm
-                    .sheet(isPresented: $showingTagHelp) { HelpTextSheet(text: tagHelpText) }
-                    .sheet(isPresented: $showingArchiveHelp) { HelpTextSheet(text: archiveHelpText) }
+                    .sheet(isPresented: $showingTagHelp) { HelpTextSheet(title: "タグ登録のヘルプ", text: tagHelpText) }
+                    .sheet(isPresented: $showingArchiveHelp) { HelpTextSheet(title: "アーカイブのヘルプ", text: archiveHelpText) }
             } else {
                 // 商品の追加・編集シートでは入力内容を保ったままヘルプに進む
                 NavigationStack {
@@ -1011,11 +1010,14 @@ struct ProductEditor: View {
     }
 
     private var editorForm: some View {
-        Form {
+        // 枠と説明で同じ照合結果を使う
+        let duplicate = hasDuplicateName
+        return Form {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     // 入力欄を淡い背景で区切り、空欄には項目名を表示する
-                    OneLineNameField(title: "商品名", text: $name, prompt: Text("商品名").foregroundColor(.secondary))
+                    OneLineNameField(title: "商品名", text: $name, prompt: Text("商品名").foregroundColor(.secondary),
+                                     isFocused: nameFocused, hasError: duplicate || Self.nameLimit < clean(name).count)
                         .focused($nameFocused)
                         .submitLabel(product == nil ? .done : .return)
                         .onSubmit {
@@ -1027,11 +1029,7 @@ struct ProductEditor: View {
                             }
                             save()
                         }
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
-                    if hasDuplicateName {
+                    if duplicate {
                         Text("既に登録されています").font(.caption).foregroundStyle(.red)
                     } else if Self.nameLimit < clean(name).count {
                         Text("商品名は16文字以内で入力してください").font(.caption).foregroundStyle(.red)
@@ -1040,7 +1038,7 @@ struct ProductEditor: View {
                 }
             } header: {
                 HStack {
-                    panelHeading("商品")
+                    CatalogHeading("商品")
                     Spacer()
                     if Self.barcodeLookupEnabled, product == nil {
                         Button {
@@ -1063,42 +1061,21 @@ struct ProductEditor: View {
             tagSection
             if product != nil {
                 Section {
-                    HStack(spacing: 6) {
-                        // 狭い画面でも改行や省略を避け、必要な場合だけ文字を縮める
-                        Text(Self.archiveTitle)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.2)
-                            .allowsTightening(true)
-                            .accessibilityHidden(true)
-                        // ヘルプとスイッチを独立して操作できるようにする
-                        Button {
-                            showingArchiveHelp = true
-                        } label: {
-                            Image(systemName: "questionmark.circle")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("アーカイブのヘルプ")
-                        Spacer(minLength: 0)
-                        Toggle(Self.archiveTitle, isOn: archiveSelection)
-                            .labelsHidden()
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
+                    // 上限の確認には既存のアーカイブ用バインディングを使う
+                    CatalogArchiveRow(archived: archiveSelection) { showingArchiveHelp = true }
                 }
             }
             if let error { Section { Text(error).foregroundStyle(.red) } }
             if product?.archived == true, archived {
                 // 保存済みのアーカイブがオンのときだけ削除できる
                 Section {
-                    Button("この商品を削除する", role: .destructive) {
-                        confirmingProductDeletion = true
-                    }
-                    .foregroundStyle(.red)
+                    CatalogDeleteButton(title: "この商品を削除する") { confirmingProductDeletion = true }
                 }
             }
         }
+        // 名前やメモからタグ選択へ移るときにキーボードを下げられるようにする
+        .scrollDismissesKeyboard(.interactively)
+        .listSectionSpacing(.custom(12))
         .confirmationDialog("この商品を削除しますか？", isPresented: $confirmingProductDeletion,
                             titleVisibility: .visible) {
             Button("削除する", role: .destructive, action: deleteProduct)
@@ -1137,10 +1114,11 @@ struct ProductEditor: View {
         let atLimit = ProductTagLimit.maximum <= known.count
         return Section {
             CatalogSearchBar(text: $tagSearch, focused: $tagSearchFocused,
-                             searchLabel: "タグを探して無ければ追加", addLabel: "タグを追加") {
+                             searchLabel: "タグ名で検索", addLabel: "タグを追加") {
                 tagSearchFocused = false
                 showingTagAddition = true
             }
+            .listRowBackground(SokonePalette(colorScheme: colorScheme).skyBackground)
             if !visibleTags.isEmpty {
                 // 折り返しても利用件数順を保ち、同じ位置で選択と解除を切り替える
                 AZFlowLayout(spacing: CompactCatalogSpacing.horizontal, rowSpacing: CompactCatalogSpacing.vertical,
@@ -1148,7 +1126,7 @@ struct ProductEditor: View {
                     ForEach(visibleTags, id: \.self) { tag in
                         let key = searchKey(tag)
                         CatalogCapsule(title: tag, selected: selected.contains(key),
-                                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon) {
+                                       minHeight: CompactCatalogSpacing.minimumHeight, style: .lemon, showsCheck: true) {
                             if selected.contains(key) {
                                 tags.removeAll { searchKey($0) == key }
                             } else {
@@ -1158,10 +1136,15 @@ struct ProductEditor: View {
                         }
                     }
                 }
+                .listRowBackground(SokonePalette(colorScheme: colorScheme).tagBackground)
+            } else if !candidate.isEmpty && !atLimit {
+                // 検索結果がない場合も、入力した名前で追加できることを伝える
+                Text("追加ボタンをタップすれば追加できます")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         } header: {
             HStack(spacing: 7) {
-                panelHeading("タグ")
+                CatalogHeading("タグ")
                 panelHelpButton("タグ登録のヘルプ") {
                     tagSearchFocused = false
                     showingTagHelp = true
@@ -1330,7 +1313,7 @@ struct CatalogSearchBar: View {
 
             Button(action: onAdd) {
                 Label(addLabel, systemImage: "plus.circle.fill").labelStyle(.iconOnly)
-                    .font(.title2)
+                    .font(.largeTitle)
                     .foregroundStyle(colors.skyText)
                     .frame(minWidth: 44, minHeight: 44)
             }
@@ -1345,7 +1328,7 @@ struct CatalogSearchBar: View {
             if currentID == fieldID { text = value }
         })
         return TextField(searchLabel, text: query,
-                         prompt: Text("探して無ければ追加").font(.system(size: min(promptSize, 19))).foregroundColor(.secondary))
+                         prompt: Text(searchLabel).font(.system(size: min(promptSize, 19))).foregroundColor(.secondary))
             .focused(focused)
             .submitLabel(onSubmit == nil ? .search : .done)
             .onSubmit {
@@ -1367,7 +1350,6 @@ struct CatalogSearchBar: View {
 struct StoreEditor: View {
     private enum Field: Hashable { case name, address, phone }
     private static let memoLimit = 200
-    private static let archiveTitle: LocalizedStringKey = "アーカイブ（非表示にする）"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(RecordPlanStore.self) private var recordPlans
@@ -1410,25 +1392,21 @@ struct StoreEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             storeInfo
             if store != nil {
-                archiveRow
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 48)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                // ヘルプを開く前に店舗情報の入力を終える
+                CatalogArchiveRow(archived: archiveSelection) {
+                    focusedField = nil
+                    showingArchiveHelp = true
+                }
+                .padding(.horizontal, 16)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
             }
             if let error { Text(error).foregroundStyle(.red) }
             if let store, store.archived, archived {
                 // 保存済みのアーカイブがオンのときだけ、末尾に削除操作を出す
-                Button(role: .destructive) {
+                CatalogDeleteButton(title: "この店舗を削除する") {
                     focusedField = nil
                     confirmingStoreDeletion = true
-                } label: {
-                    Text("この店舗を削除する")
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                 .confirmationDialog("この店舗を削除しますか？", isPresented: $confirmingStoreDeletion,
                                     titleVisibility: .visible) {
@@ -1464,10 +1442,13 @@ struct StoreEditor: View {
 
     private var storeInfo: some View {
         let nameLength = clean(name).count
+        let duplicate = hasDuplicateName
         return VStack(alignment: .leading, spacing: 8) {
-            panelHeading("店舗情報").padding(.leading, 16)
+            CatalogHeading("店舗情報").padding(.leading, 16)
             VStack(alignment: .leading, spacing: 0) {
-                OneLineNameField(title: "店舗名", text: $name)
+                // 店舗名は商品・タグと同じ入力欄にし、住所と電話番号は任意のままにする
+                OneLineNameField(title: "店舗名", text: $name, isFocused: focusedField == .name,
+                                 hasError: duplicate || 16 < nameLength)
                     .focused($focusedField, equals: .name)
                     .submitLabel(store == nil ? .done : .return)
                     .onSubmit {
@@ -1479,8 +1460,8 @@ struct StoreEditor: View {
                         }
                         save()
                     }
-                    .frame(minHeight: 48)
-                if hasDuplicateName {
+                    .padding(.vertical, 8)
+                if duplicate {
                     Text("既に登録されています")
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -1493,6 +1474,8 @@ struct StoreEditor: View {
                 }
                 Divider()
                 TextField("住所", text: $address).textContentType(.fullStreetAddress)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .phone }
                     .focused($focusedField, equals: .address)
                     .frame(minHeight: 48)
                 Divider()
@@ -1506,21 +1489,6 @@ struct StoreEditor: View {
             .padding(.horizontal, 16)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
         }
-    }
-
-    private var archiveRow: some View {
-        HStack(spacing: 6) {
-            Text(Self.archiveTitle).oneLineName().accessibilityHidden(true)
-            panelHelpButton("アーカイブのヘルプ") {
-                focusedField = nil
-                showingArchiveHelp = true
-            }
-            Spacer(minLength: 0)
-            Toggle(Self.archiveTitle, isOn: archiveSelection)
-                .labelsHidden()
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .frame(minHeight: 48)
     }
 
     private var archiveSelection: Binding<Bool> {
@@ -1668,10 +1636,17 @@ private struct SettingsView: View {
                 Section {
                     // 利用プランと購入の復元を設定の先頭に置く
                     NavigationLink(value: Page.plans) {
-                        SettingsRowLabel(title: "利用プラン・購入の復元", systemImage: "star")
+                        // 狭い画面ではプラン名を次の行に送る
+                        AZAdaptiveControlRow {
+                            SettingsRowLabel(title: "利用プラン・購入の復元", systemImage: "star.fill")
+                        } control: {
+                            CurrentPlanBadge(plan: plans.plan)
+                        }
                     }
+                    .accessibilityLabel("利用プラン・購入の復元")
+                    .accessibilityValue(Text(plans.plan.title))
                 } header: {
-                    panelHeading("プランと購入")
+                    CatalogHeading("プランと購入")
                 }
                 Section {
                     // 編集一覧は設定と同じシート内で開く
@@ -1682,7 +1657,7 @@ private struct SettingsView: View {
                         forwardRow("店舗編集", systemImage: "storefront")
                     }
                 } header: {
-                    panelHeading("データ管理")
+                    CatalogHeading("データ管理")
                 }
                 Section {
                     AZAdaptiveControlRow {
@@ -1694,7 +1669,7 @@ private struct SettingsView: View {
                         }
                     }
                 } header: {
-                    panelHeading("表示")
+                    CatalogHeading("表示")
                 } footer: {
                     Text("「自動」は端末のライト・ダークの設定に合わせて切り替わります")
                 }
@@ -1709,7 +1684,7 @@ private struct SettingsView: View {
                                    note: cameraAuthorizationNote, detail: "記録に添付する写真の撮影に使用します")
                     }
                 } header: {
-                    panelHeading("アクセス許可")
+                    CatalogHeading("アクセス許可")
                 }
                 Section {
                     if plans.plan == .plus { AutomaticBackupRow() }
@@ -1717,15 +1692,15 @@ private struct SettingsView: View {
                     BackupImportRow()
                 } header: {
                     HStack(spacing: 7) {
-                        panelHeading("バックアップ")
-                        panelHelpButton("バックアップのヘルプ") { showingBackupHelp = true }
+                        CatalogHeading("バックアップ")
+                        panelHelpButton("バックアップのヘルプ", largeTarget: true) { showingBackupHelp = true }
                     }
                 }
                 Section {
                     GuideRow()
                     ReviewRow()
                 } header: {
-                    panelHeading("アプリについて")
+                    CatalogHeading("アプリについて")
                 } footer: {
                     if let versionLine {
                         Text(versionLine)
@@ -1751,11 +1726,13 @@ private struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("デバッグ")
+                    CatalogHeading("デバッグ")
                 }
                 #endif
             }
             .sokoneListBackground()
+            // 商品編集と同じ間隔で関連する操作をまとめる
+            .listSectionSpacing(.custom(12))
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Page.self) { page in
@@ -1806,7 +1783,7 @@ private struct SettingsView: View {
             SettingsRowLabel(title: title, systemImage: systemImage, note: note, detail: detail)
             Image(systemName: "chevron.forward")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
@@ -1913,7 +1890,7 @@ private struct ProductNamePriceLayout: Layout {
         let priceX = max(0, width - chevronSize.width - spacing - priceSize.width)
         return [
             CGRect(x: 0, y: 0, width: wideNameWidth, height: wideName.height),
-            CGRect(x: priceX, y: wideName.height, width: min(priceSize.width, width), height: priceSize.height),
+            CGRect(x: priceX, y: wideName.height, width: min(priceSize.width, wideNameWidth), height: priceSize.height),
             CGRect(x: width - chevronSize.width, y: (height - chevronSize.height) / 2,
                    width: chevronSize.width, height: chevronSize.height),
         ]
@@ -1927,27 +1904,27 @@ private struct SettingsRowLabel: View {
     var detail: LocalizedStringKey?
     var busy = false
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    // ボタンの青はアイコンに使い、文字はシステムの文字色にそろえる
-                    Text(title).font(.body.weight(.bold)).foregroundStyle(Color.primary)
-                    if busy { ProgressView().scaleEffect(0.8) }
-                }
-                if let note {
-                    Text(note).font(.footnote).foregroundStyle(Color.secondary)
-                }
-                if let detail {
-                    Text(detail).font(.footnote).foregroundStyle(Color.secondary)
-                }
-            }
-        } icon: {
+        let colors = SokonePalette(colorScheme: colorScheme)
+        // 設定はアイコンの位置を揃え、操作名と補足を文字の太さで区別する
+        HStack(spacing: 10) {
             Image(systemName: systemImage)
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Color.accentColor)
+                .font(.body.weight(.medium))
+                .foregroundStyle(colors.skyText)
+                .frame(width: 36, height: 36)
+                .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(Color.primary)
+                if let note { Text(note).font(.footnote).foregroundStyle(Color.secondary) }
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Color.secondary) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if busy { ProgressView().controlSize(.small) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -1956,6 +1933,7 @@ private struct SettingsRowLabel: View {
 
 private struct AutomaticBackupRow: View {
     @Environment(AutomaticBackup.self) private var backup
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(RecordPlanStore.self) private var plans
     @State private var choosingFolder = false
     @State private var folderPickerFailed = false
@@ -1972,20 +1950,24 @@ private struct AutomaticBackupRow: View {
             Text("アプリの使用中に、変更があれば1日1回まで保存します。最新\(AutomaticBackup.generationCount)世代を残します。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Group {
+            // 保存先と最後に成功した日時をまとめ、未保存時に成功表示を出さない
+            VStack(alignment: .leading, spacing: 6) {
                 if backup.bookmark == nil {
                     Text("保存先：iCloud Driveの「底値メモ／Sokone_Automatic_Backups」")
                 } else {
                     Text("保存先：\(backup.folderName ?? "")")
                 }
+                if backup.isEnabled, let date = backup.lastSavedAt {
+                    Text("最終書き出し：\(date.formatted(.dateTime.year().month().day().hour().minute()))")
+                        .fontWeight(.semibold)
+                }
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 10))
             if backup.isEnabled {
-                if let date = backup.lastSavedAt {
-                    Text("最終書き出し：\(date.formatted(.dateTime.year().month().day().hour().minute()))")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
                 if backup.iCloudUnavailable {
                     Text("iCloud Driveを使えません。iOSの設定でiCloudにサインインし、iCloud Driveと「底値メモ」をオンにするか、保存先を変更してください。")
                         .font(.footnote).foregroundStyle(.red)
@@ -1993,11 +1975,19 @@ private struct AutomaticBackupRow: View {
                     Text("自動バックアップを保存できませんでした。保存先を確認してください。")
                         .font(.footnote).foregroundStyle(.red)
                 }
-                Button("保存先を変更") { choosingFolder = true }
-                    .buttonStyle(.borderless)
+                Button { choosingFolder = true } label: {
+                    Label("保存先を変更", systemImage: "folder")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
                 if backup.bookmark != nil {
-                    Button("「底値メモ／Sokone_Automatic_Backups」に戻す") { backup.useDefaultFolder() }
-                        .buttonStyle(.borderless)
+                    Button { backup.useDefaultFolder() } label: {
+                        Text("「底値メモ／Sokone_Automatic_Backups」に戻す")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -2067,6 +2057,7 @@ struct BackupExportRow: View {
             exportButton
             // 全プランのバックアップセルに同じ圧縮スイッチを置く
             if overLimit == nil {
+                Divider()
                 compressionControls
             }
         }
@@ -2076,16 +2067,27 @@ struct BackupExportRow: View {
     private var compressionControls: some View {
         let plan = plans.plan
         let count = keepCount(for: plan)
-        let countLabel: LocalizedStringKey = "商品ごとに\(count)件"
+        let countLabel: LocalizedStringKey = "圧縮後は商品ごとに最新\(count)件"
         return VStack(alignment: .trailing, spacing: 8) {
             Toggle(isOn: $compress) {
                 Text("記録を圧縮する")
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            // スイッチがオフでも、圧縮したときに残す件数を確認できるようにする
+            // 圧縮の対象は端末上の記録だけで、ファイルには全件が入る
             Text(countLabel)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.footnote.weight(.medium))
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(compress ? Color.primary : Color.secondary)
+            if compress {
+                Label("全件の保存後、端末から古い記録を削除します", systemImage: "exclamationmark.triangle.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.footnote)
+                    .foregroundStyle(Color.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            }
             if compress && !canCompress(for: plan) {
                 Text("購入状況を確認してから圧縮できます。")
                     .font(.footnote)
@@ -2268,6 +2270,7 @@ private struct BackupDocument: FileDocument {
 
 /// バックアップを読み込む。同じ記録は上書きし、無い記録は追加する
 private struct BackupImportRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
@@ -2389,7 +2392,7 @@ private struct BackupImportRow: View {
                         Text(verbatim: error.localizedDescription).foregroundStyle(.secondary)
                     }
                 } header: {
-                    panelHeading(UIDevice.current.userInterfaceIdiom == .pad
+                    CatalogHeading(UIDevice.current.userInterfaceIdiom == .pad
                                  ? "このiPad内 → 底値メモ → Backups" : "このiPhone内 → 底値メモ → Backups")
                 }
                 // 自動バックアップはプレミアムの機能のため、一覧もプレミアムだけに表示する
@@ -2397,13 +2400,16 @@ private struct BackupImportRow: View {
                     Section {
                         automaticBackupRows
                     } header: {
-                        panelHeading("自動バックアップ（iCloud Drive）")
+                        CatalogHeading("自動バックアップ（iCloud Drive）")
                     }
                 }
                 Section {
-                    Button("iCloud Driveなどから選ぶ") {
+                    // 端末内と自動保存以外のファイルも同じ画面から選ぶ
+                    Button {
                         pendingSelection = .otherLocation
                         localBackupList = nil
+                    } label: {
+                        SettingsRowLabel(title: "iCloud Driveなどから選ぶ", systemImage: "folder")
                     }
                 }
             }
@@ -2411,6 +2417,7 @@ private struct BackupImportRow: View {
             .task(id: recordPlans.plan) {
                 if recordPlans.plan == .plus { await automaticBackupList.observe() }
             }
+            .listSectionSpacing(.custom(12))
             .navigationTitle("バックアップを選ぶ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2459,7 +2466,7 @@ private struct BackupImportRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
@@ -2472,11 +2479,20 @@ private struct BackupImportRow: View {
     }
 
     private func backupDateText(_ date: Date) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            RecordDateText(date: date, monthDayFont: .body, secondaryFont: .footnote, monthDayColor: .accentColor)
-            Text(date, format: backupTimeFormat)
-                .font(.body)
-                .foregroundStyle(Color.accentColor)
+        // 日時が横幅に収まらなければ時刻を次の行に送る
+        let colors = SokonePalette(colorScheme: colorScheme)
+        let day = RecordDateText(date: date, monthDayFont: .body, secondaryFont: .footnote, monthDayColor: colors.skyText)
+        let time = Text(date, format: backupTimeFormat)
+            .font(.body.weight(.medium)).monospacedDigit().foregroundStyle(colors.skyText)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                day
+                time
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                day
+                time
+            }
         }
     }
 
@@ -2490,9 +2506,17 @@ private struct BackupImportRow: View {
                 // 日時とファイル名の領域を読み込みボタンにする
                 VStack(alignment: .leading, spacing: 3) {
                     if let modified = file.modified { backupDateText(modified) }
-                    Text(verbatim: file.displayName).font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // 保護対象の最新ファイルはグレーのゴミ箱に加えて文字でも示す
+                        if !canDelete {
+                            Text("最新").font(.caption.weight(.semibold))
+                                .foregroundStyle(SokonePalette(colorScheme: colorScheme).buyTimeText)
+                                .fixedSize()
+                        }
+                        Text(verbatim: file.displayName).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -2503,7 +2527,7 @@ private struct BackupImportRow: View {
             } label: {
                 Image(systemName: "trash")
                     .foregroundStyle(canDelete ? Color.red : Color.secondary)
-                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)

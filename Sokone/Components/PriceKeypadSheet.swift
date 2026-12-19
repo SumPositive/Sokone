@@ -149,7 +149,7 @@ private enum PriceKeypadLayout: CustomPresentationDetent {
     static let initialRowHeight: CGFloat = 54
     static let minimumRowHeight: CGFloat = 44
     static let cellSpacing: CGFloat = 3
-    static let keypadSpacing: CGFloat = 6
+    static let keypadSpacing: CGFloat = 8
     static let keypadRows: CGFloat = 5
     static let verticalPadding: CGFloat = 6
 
@@ -162,9 +162,9 @@ private enum PriceKeypadLayout: CustomPresentationDetent {
         let headerAllowance: CGFloat = 68
         let required = headerAllowance + (7 + keypadRows) * rowHeight + 6 * cellSpacing + verticalGaps
 
-        // 標準の入力セル6行とテンキーを優先し、余裕があれば背後の商品名を見せる
+        // 表示価格を2段にした標準の入力欄とテンキーを優先し、余裕があれば背後の商品名を見せる
         let productNameAllowance: CGFloat = 132
-        let minimum = headerAllowance + (6 + keypadRows) * minimumRowHeight + 5 * cellSpacing + verticalGaps
+        let minimum = headerAllowance + (7 + keypadRows) * minimumRowHeight + 5 * cellSpacing + verticalGaps
         let maximumInitialHeight = max(minimum, context.maxDetentValue - productNameAllowance)
         return min(required.rounded(.up), maximumInitialHeight, context.maxDetentValue)
     }
@@ -187,7 +187,7 @@ private struct TaxBasisSelector: View {
                         .foregroundStyle(selected ? Color.black : Color.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .frame(minHeight: 36)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(selected ? Color.white : Color.clear, in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -195,7 +195,7 @@ private struct TaxBasisSelector: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(3)
+        .padding(.horizontal, 3)
         .background(Color.primary.opacity(0.1), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("価格の税区分")
@@ -421,14 +421,12 @@ private struct PriceKeypadSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, PriceKeypadLayout.verticalPadding)
             }
+            // 入力先の切り替えに軽い触覚で応える
+            .sensoryFeedback(.selection, trigger: selected)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    closeButton(enabled: confirmableInput != nil)
-                }
-                // テンキーを打つ右手からも閉じられるよう、右上にも同じボタンを置く
-                ToolbarItem(placement: .topBarTrailing) {
                     closeButton(enabled: confirmableInput != nil)
                 }
                 ToolbarItem(placement: .principal) {
@@ -474,10 +472,10 @@ private struct PriceKeypadSheet: View {
         .disabled(!enabled)
     }
 
-    private var helpText: LocalizedStringKey {
+    private var helpText: LocalizedStringResource {
         """
         **入力手順**
-        表示価格の「税抜」か「税込」を選び、値札の金額を入力します。表示価格と実質価格は小数第2位まで入力できます。必要な値引きと消費税率を入力してください。「次へ」で入力欄を切り替えます。容量は任意で、入力すると実質価格を容量で割った値を表示します。容量で「次へ」を押すか、下矢印でシートを閉じると入力内容が反映されます。
+        「税抜」か「税込」を選び、値札の金額を入力します。値引きや税率、容量を変更するときは、その欄をタップします。「C」で選んだ欄を消去できます。表示価格と実質価格は小数第2位まで入力できます。「完了」または左上の下矢印で、入力内容を記録画面に反映します。
 
         **計算順**
         値引きや消費税のセルを長押しして上下に移動すると、計算順が変わります。上から順に計算し、消費税のセルで税を加えます。「税込」を選んだ場合も、入力した税率でいったん税抜額に戻してから計算します。
@@ -489,13 +487,14 @@ private struct PriceKeypadSheet: View {
 
     private func rowHeight(in availableHeight: CGFloat) -> CGFloat {
         // 実寸から行間を引き、価格セルとテンキーの全段に高さを均等に配分する
-        let inputRows = CGFloat(fields.count)
+        // 表示価格は税区分と金額に1行ずつ割り当てる
+        let inputRows = CGFloat(fields.count + 1)
         let available = availableHeight - PriceKeypadLayout.verticalGaps
-            - (inputRows - 1) * PriceKeypadLayout.cellSpacing - paymentNotesHeight
+            - (inputRows - 2) * PriceKeypadLayout.cellSpacing - paymentNotesHeight
         return max(PriceKeypadLayout.minimumRowHeight, available / (inputRows + PriceKeypadLayout.keypadRows))
     }
 
-    private var capacityHelpText: LocalizedStringKey {
+    private var capacityHelpText: LocalizedStringResource {
         """
         **容量の入力**
         容量が変わる商品を比較できます。内容量や本数、個数を数字だけで入力します。入力は任意です。同じ商品を比べるときは、毎回同じ単位で入力してください。
@@ -533,7 +532,7 @@ private struct PriceKeypadSheet: View {
 
     private func priceKeypad(rowHeight: CGFloat) -> some View {
         NumericKeypad(decimalKeyEnabled: acceptsDecimal && (replace || !value(for: selected).contains(".")),
-                      trailingKey: .next(disabled: selected == .capacity && !canConfirm),
+                      trailingKey: .done(disabled: !canConfirm, action: closeSheet),
                       onClear: clearSelectedField,
                       fixedKeyHeight: rowHeight,
                       keySpacing: PriceKeypadLayout.keypadSpacing,
@@ -542,11 +541,37 @@ private struct PriceKeypadSheet: View {
 
     private func priceCell(height: CGFloat) -> some View {
         let amount = enteredPriceDisplay(.price)
-        return selectorRow(.price, value: amount ?? emptyValue, hasAmount: amount != nil, height: height) {
-            if !isDirect || selected == .price {
-                TaxBasisSelector(selection: draft.tax, onSelect: setTaxBasis)
+        let active = selected == .price
+        // 税区分の下に金額専用の幅を確保し、長い金額でも読みやすくする
+        return VStack(spacing: 0) {
+            HStack {
+                Text("表示価格").font(.headline)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                Spacer(minLength: 4)
+                if !isDirect || active {
+                    TaxBasisSelector(selection: draft.tax, onSelect: setTaxBasis)
+                }
             }
+            .frame(minHeight: height)
+            decimalText(amount ?? "円")
+                .font(.largeTitle.bold()).monospacedDigit()
+                .foregroundStyle(amount == nil ? Color.secondary : Color.primary)
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .frame(maxWidth: .infinity, minHeight: height, alignment: .trailing)
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
+        .padding(.horizontal, 12)
+        // 税区分は独立して操作でき、金額と余白をタップすると表示価格を入力できる
+        .background {
+            Button { select(.price) } label: {
+                Color.clear.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("表示価格")
+            .accessibilityValue(amount ?? emptyValue)
+            .accessibilityAddTraits(active ? .isSelected : [])
+        }
+        .background(cellBackground(active))
     }
 
     private func taxCell(height: CGFloat) -> some View {
@@ -567,7 +592,7 @@ private struct PriceKeypadSheet: View {
             }
             .padding(.horizontal, 10)
             .frame(minHeight: height)
-            .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
+            .background(cellBackground(active))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -583,39 +608,14 @@ private struct PriceKeypadSheet: View {
             .minimumScaleFactor(0.25)
     }
 
-    private func selectorRow<Selector: View>(
-        _ field: Field, value: String, hasAmount: Bool, height: CGFloat, @ViewBuilder selector: () -> Selector
-    ) -> some View {
-        let active = selected == field
-        let number = inputValue(value, active: active, hasAmount: hasAmount)
-            .allowsHitTesting(false).accessibilityHidden(true)
-        let control = selector().layoutPriority(1)
-        return priceInputRow {
-            Text(field.rawValue).allowsHitTesting(false).accessibilityHidden(true)
-            control
-            number
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: height)
-        // セレクタは独立して操作でき、周囲をタップすると数値入力に切り替わる
-        .background {
-            Button {
-                select(field)
-            } label: {
-                Color.clear.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(field.rawValue)
-            .accessibilityValue(value)
-            .accessibilityAddTraits(active ? .isSelected : [])
-        }
-        .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func cellBackground(_ active: Bool) -> Color {
-        // 入力中の行は、並べ替えの選択中ボタンと同じ空色で示す
+    private func cellBackground(_ active: Bool, payment: Bool = false) -> some View {
+        // 実質価格は淡い緑、入力中の行は水色と青枠で区別する
         let colors = SokonePalette(colorScheme: colorScheme)
-        return active ? colors.skySelection : colors.controlSurface
+        let surface = payment ? colors.buyTimeBackground : colors.controlSurface
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return shape.fill(active ? colors.skySelection : surface)
+            .overlay { shape.strokeBorder(active ? colors.skyText : .clear, lineWidth: 1.5) }
+            .allowsHitTesting(false)
     }
 
     private func fieldButton(_ field: Field, height: CGFloat) -> some View {
@@ -646,7 +646,7 @@ private struct PriceKeypadSheet: View {
             }
             .padding(.horizontal, 10)
             .frame(minHeight: height)
-            .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
+            .background(cellBackground(active))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -656,7 +656,7 @@ private struct PriceKeypadSheet: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    // 値引き・税・支払額の記号は同じ色と太さで揃える
+    // 値引きはオレンジのマイナスで加算と区別する
     private func calculationLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
         calculationLabel(Text(title), symbol: symbol)
     }
@@ -665,7 +665,7 @@ private struct PriceKeypadSheet: View {
         HStack(spacing: 8) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(symbol == "minus" ? Color.orange : Color.accentColor)
                 .frame(width: 18)
                 .accessibilityHidden(true)
             title.lineLimit(1).minimumScaleFactor(0.7)
@@ -753,7 +753,7 @@ private struct PriceKeypadSheet: View {
             }
             .padding(.horizontal, 10)
             .frame(minHeight: height)
-            .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
+            .background(cellBackground(active, payment: true))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -793,7 +793,7 @@ private struct PriceKeypadSheet: View {
             .accessibilityValue(capacity.isEmpty ? emptyValue : "\(capacity) = \(resultText)")
             .accessibilityAddTraits(active ? .isSelected : [])
         }
-        .background(cellBackground(active), in: RoundedRectangle(cornerRadius: 10))
+        .background(cellBackground(active))
     }
 
     @ViewBuilder
@@ -925,17 +925,6 @@ private struct PriceKeypadSheet: View {
         replace = true
     }
 
-    private func next() {
-        let order = fields
-        guard let index = order.firstIndex(of: selected) else { return }
-        // 容量まで進んだら、下矢印と同じ処理でシートを閉じる
-        if index == order.count - 1 {
-            closeSheet()
-        } else {
-            select(order[index + 1])
-        }
-    }
-
     private func closeSheet() {
         guard canConfirm else { return }
         onDraftChange(calculationInput)
@@ -955,7 +944,6 @@ private struct PriceKeypadSheet: View {
         case .delete:
             replace = false
             update(String(value(for: selected).dropLast()))
-        case .next: next()
         case .toggleSign: break
         }
     }

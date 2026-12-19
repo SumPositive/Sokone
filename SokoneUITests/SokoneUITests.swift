@@ -2,6 +2,45 @@ import XCTest
 
 final class SokoneUITests: XCTestCase {
     @MainActor
+    func testCatalogHelpAndCalendarShortcuts() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-SOKONE_SCREENSHOTS", "-AppleLocale", "ja_JP",
+                                "-recordPlan.debugPreview", "plus"]
+        app.launch()
+
+        // 本文をスクロールしても上部のボタンでヘルプを閉じられる
+        let help = app.buttons["商品登録のヘルプ"]
+        XCTAssertTrue(help.waitForExistence(timeout: 15))
+        help.tap()
+        let bar = app.navigationBars["商品登録のヘルプ"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["商品を探す・追加する"].exists)
+        app.swipeUp()
+        bar.buttons["閉じる"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+
+        // 別の月から「今日」で新規記録の初期日付に戻れる
+        app.buttons["☕️コーヒー粉の価格の推移"].tap()
+        app.buttons["今日の価格を記録する"].tap()
+        let amount = app.buttons["表示価格"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 15))
+        app.buttons["1"].tap()
+        app.buttons["完了"].tap()
+        XCTAssertTrue(amount.waitForNonExistence(timeout: 5))
+        let date = app.buttons["日付"]
+        let today = date.value as? String
+        XCTAssertNotNil(today)
+        date.tap()
+        let nextMonth = app.buttons["翌月"]
+        XCTAssertTrue(nextMonth.waitForExistence(timeout: 5))
+        nextMonth.tap()
+        app.navigationBars["日付"].buttons["今日"].tap()
+        XCTAssertTrue(nextMonth.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(date.value as? String, today)
+    }
+
+    @MainActor
     func testFirstPriceSheetShowsSavedAmountAndTaxBasis() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -72,6 +111,46 @@ final class SokoneUITests: XCTestCase {
         XCTAssertTrue(excluded.isSelected)
         app.buttons["5"].tap()
         XCTAssertEqual(amount.value as? String, "123.45円")
+
+        // 表示価格の入力だけでも、他の欄を経由せずに閉じられる
+        app.buttons["完了"].tap()
+        XCTAssertTrue(amount.waitForNonExistence(timeout: 5))
+
+        // 新規記録の購入状態はオフで始まり、タップするたびに切り替わる
+        let purchase = app.buttons["買った"]
+        XCTAssertTrue(purchase.waitForExistence(timeout: 5))
+        if !purchase.isHittable { app.swipeUp() }
+        XCTAssertEqual(purchase.value as? String, "オフ")
+        purchase.tap()
+        XCTAssertEqual(purchase.value as? String, "オン")
+        purchase.tap()
+        XCTAssertEqual(purchase.value as? String, "オフ")
+    }
+
+    @MainActor
+    func testSettingsShowsActivePlanAndCompressionLimit() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        // テスト用の広告なしプランで画面だけを確認し、購入や書き出しは行わない
+        app.launchArguments += ["-SOKONE_SCREENSHOTS", "-AppleLocale", "ja_JP",
+                                "-recordPlan.debugPreview", "free"]
+        app.launch()
+        let settings = app.buttons["設定"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let plans = app.buttons["利用プラン・購入の復元"]
+        XCTAssertTrue(plans.waitForExistence(timeout: 5))
+        XCTAssertEqual(plans.value as? String, "広告なし")
+        plans.tap()
+        XCTAssertTrue(app.navigationBars["利用プラン"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["件数と上限のヘルプ"].exists)
+        app.navigationBars["利用プラン"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
+
+        // 圧縮を有効にしなくても、残す件数を確認できる
+        let limit = app.staticTexts["圧縮後は商品ごとに最新10件"]
+        for _ in 0..<4 where !limit.isHittable { app.swipeUp() }
+        XCTAssertTrue(limit.isHittable)
     }
 
     @MainActor
@@ -82,7 +161,7 @@ final class SokoneUITests: XCTestCase {
         // 13件のサンプル履歴から新規記録に進めるよう、撮影時だけプレミアムを選ぶ
         app.launchArguments += ["-SOKONE_SCREENSHOTS", "-AppleLocale", "ja_JP",
                                 "-recordPlan.debugPreview", "plus",
-                                "-catalogSortOrder", "よく見る", "-catalogTagPanelRows", "3"]
+                                "-catalogSortOrder", "よく見る", "-catalogTagPanelRows", "2"]
         app.launch()
 
         let coffee = app.buttons["☕️コーヒー粉の価格の推移"]
@@ -105,10 +184,12 @@ final class SokoneUITests: XCTestCase {
         XCTAssertTrue(total.waitForExistence(timeout: 15), "新しい記録の価格入力シートが開きませんでした")
         total.tap()
         for digit in ["6", "0", "8"] { app.buttons[digit].tap() }
-        // 実質価格の次は容量。空欄のまま進み、価格だけを確定する
-        app.buttons["次へ"].tap()
-        XCTAssertTrue(app.buttons["容量"].isSelected)
-        app.buttons["次へ"].tap()
+        // 容量は直接タップで選び、空欄のまま価格だけを確定する
+        let capacity = app.buttons["容量"]
+        if !capacity.isHittable { total.swipeUp() }
+        capacity.tap()
+        XCTAssertTrue(capacity.isSelected)
+        app.buttons["完了"].tap()
 
         XCTAssertTrue(app.navigationBars["新しい記録"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["買いどき"].waitForExistence(timeout: 10))
@@ -120,5 +201,8 @@ final class SokoneUITests: XCTestCase {
         // 店舗シートは開き直さなくても、初回から登録済みの候補を表示する
         app.buttons["店舗"].tap()
         XCTAssertTrue(app.buttons["みどりスーパー"].waitForExistence(timeout: 5))
+        // 店舗選択の検索対象と追加ボタンが初回から表示される
+        XCTAssertTrue(app.textFields["店舗名・住所で検索"].exists)
+        XCTAssertTrue(app.buttons["店舗を追加"].isHittable)
     }
 }

@@ -85,10 +85,11 @@ struct SokoneApp: App {
             .map(RecordDay.key) ?? RecordDay.offset(today, by: -30)
         let twoMonthsAgo = RecordDay.calendar.date(byAdding: .month, value: -2, to: date)
             .map(RecordDay.key) ?? RecordDay.offset(today, by: -60)
-        let samples: [(name: String, tags: [String], records: [(day: Int, price: Int, purchased: Bool)])] = [
-            ("💧天然水 2L 6本", ["飲み物", "常備品"], [(yesterday, 398, true), (threeWeeksAgo, 428, true), (twoMonthsAgo, 458, true)]),
-            ("🥚たまご 10個", ["食品", "常備品"], [(yesterday, 258, true), (threeWeeksAgo, 248, true), (twoMonthsAgo, 278, true)]),
-            ("🥣フルグラ", ["食品", "常備品"], [(oneMonthAgo, 898, false)])
+        // 天然水は6本入りのため、各記録で1本あたりの価格を表示する
+        let samples: [(name: String, tags: [String], capacity: String?, records: [(day: Int, price: Int, purchased: Bool)])] = [
+            ("💧天然水 2L 6本", ["飲み物", "常備品"], "6", [(yesterday, 398, true), (threeWeeksAgo, 428, true), (twoMonthsAgo, 458, true)]),
+            ("🥚たまご 10個", ["食品", "常備品"], nil, [(yesterday, 258, true), (threeWeeksAgo, 248, true), (twoMonthsAgo, 278, true)]),
+            ("🥣フルグラ", ["食品", "常備品"], nil, [(oneMonthAgo, 898, false)])
         ]
         try context.performCatalogMutation(.all) { _ in
             for tag in tags { context.insert(ProductTag(name: tag)) }
@@ -102,7 +103,8 @@ struct SokoneApp: App {
                 product.lastSelectedStoreID = market.id
                 context.insert(product)
                 for entry in sample.records {
-                    let input = PriceInput(mode: .direct, directPrice: String(entry.price))
+                    let input = PriceInput(mode: .direct, directPrice: String(entry.price),
+                                           comparisonCapacity: sample.capacity)
                     let record = try PriceRecord(productID: product.id, storeID: market.id, day: entry.day,
                                                  input: input, result: PriceCalculator.calculate(input))
                     record.wasPurchased = entry.purchased

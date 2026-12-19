@@ -175,6 +175,12 @@ final class DataIntegrityTests: XCTestCase {
 
         let restored = try makeContext()
         _ = try SokoneBackup.restore(JSONEncoder().encode(backup), in: restored)
+        // 復元後も天然水の3件だけに容量が残ることを確認する
+        let records = try restored.fetch(FetchDescriptor<PriceRecord>())
+        let waterRecords = records.filter { $0.productID == water.id }
+        XCTAssertEqual(waterRecords.count, 3)
+        XCTAssertTrue(waterRecords.allSatisfy { $0.input?.comparisonCapacity == "6" })
+        XCTAssertTrue(records.filter { $0.productID != water.id }.allSatisfy { $0.input?.comparisonCapacity == nil })
         let stores = try restored.fetch(FetchDescriptor<Store>())
         XCTAssertEqual(stores.count, 2)
         XCTAssertTrue(stores.allSatisfy { $0.memo == memo })

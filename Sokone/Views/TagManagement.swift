@@ -75,7 +75,9 @@ struct TagAdditionSheet: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        OneLineNameField(title: "タグ名", text: $name)
+                        // タグ追加も他の名前欄と同じ色で入力先とエラーを示す
+                        OneLineNameField(title: "タグ名", text: $name, isFocused: nameFocused,
+                                         hasError: hasDuplicateName || 16 < clean(name).count)
                             .focused($nameFocused)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -88,6 +90,8 @@ struct TagAdditionSheet: View {
                                 .font(.caption).foregroundStyle(.red)
                         }
                     }
+                } header: {
+                    CatalogHeading("タグ名")
                 } footer: {
                     if atLimit { Text(ProductTagLimit.message) }
                 }
@@ -109,7 +113,11 @@ struct TagAdditionSheet: View {
     }
 
     private func save() {
-        guard canSave else { return }
+        // 他の追加画面と同じく、エラー時は完了キーを押しても入力を続けられる
+        guard canSave else {
+            DispatchQueue.main.async { nameFocused = true }
+            return
+        }
         do {
             // 追加画面を開いた後に登録されたタグも、確定前に照合する
             savedKeys = try ProductTagLimit.savedKeys(in: context)
@@ -131,7 +139,10 @@ struct TagEditButton: View {
                 Image(systemName: "square.and.pencil")
                 Text("編集")
             }
-            .font(.footnote)
+            // 見出しの編集操作も指で押しやすくする
+            .font(.subheadline.weight(.medium))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("タグを編集")
@@ -218,7 +229,7 @@ struct TagManagementSheet: View {
                     Button { showingHelp = true } label: {
                         Image(systemName: "questionmark.circle")
                             .foregroundStyle(.secondary)
-                            .frame(width: 32, height: 44)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -253,18 +264,8 @@ struct TagManagementSheet: View {
                 }
                 ForEach(tags) { tag in
                     NavigationLink(value: Page.edit(tag.name)) {
-                        HStack(spacing: 8) {
-                            Text(tag.name).oneLineName()
-                            Spacer()
-                            Text("\(tag.productCount)")
-                                .monospacedDigit().foregroundStyle(.secondary)
-                                .accessibilityLabel("\(tag.productCount)件の商品")
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        // 店舗一覧と同じ商品数表示を使う
+                        CatalogManagementLabel(name: tag.name, productCount: tag.productCount)
                     }
                     .buttonStyle(.plain)
                     if tag.id != tags.last?.id { Divider() }
@@ -376,6 +377,7 @@ private struct TagNameEditor: View {
     let productCount: Int
     let onSave: (String) throws -> Void
     let onDelete: () throws -> Void
+    @FocusState private var nameFocused: Bool
     @State private var input: String
     @State private var confirmingDelete = false
     @State private var errorMessage: String?
@@ -395,23 +397,30 @@ private struct TagNameEditor: View {
     var body: some View {
         Form {
             Section {
-                TextField("タグ名", text: $input)
+                // 同名タグへの変更は従来どおり統合できるようにする
+                OneLineNameField(title: "タグ名", text: $input, isFocused: nameFocused,
+                                 hasError: 16 < clean(input).count)
+                    .focused($nameFocused)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.done)
                     .onSubmit(save)
+                if 16 < clean(input).count {
+                    Text("16文字以内に短くしてください（\(clean(input).count)文字）")
+                        .font(.caption).foregroundStyle(.red)
+                }
+            } header: {
+                CatalogHeading("タグ名")
             } footer: {
                 Text("名前を変えると、このタグが付いている商品にも反映されます。同名のタグがあれば1つにまとまります。")
             }
             Section {
-                Button(role: .destructive) {
-                    confirmingDelete = true
-                } label: {
-                    Label("このタグを削除", systemImage: "trash")
-                }
+                CatalogDeleteButton(title: "このタグを削除") { confirmingDelete = true }
             }
             if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
         }
+        .sokoneListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("タグ名を変更")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

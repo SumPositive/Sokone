@@ -230,8 +230,10 @@ struct PriceEditor<AdditionalContent: View>: View {
                             .listRowInsets(recordRowInsets)
                         storePickerRow
                             .listRowInsets(recordRowInsets)
-                        // 価格欄の区切り線は金額側ではなく、ほかのセルと同じ左端から引く
+                        // 日付や店舗を選んだ後も価格の入力先を見つけやすくする
                         priceInputField
+                            .padding(.vertical, 3)
+                            .listRowBackground(colors.skyBackground)
                             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                             .listRowInsets(recordRowInsets)
                         memoField
@@ -242,7 +244,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                     if let comparison {
                         // 価格が入ったら、判定と購入状態、グラフの詳細を見出しなしの別パネルにまとめる
                         Section {
-                            VStack(spacing: 2) {
+                            VStack(spacing: 6) {
                                 purchaseStatusRow(comparison: comparison)
                                 if !comparison.reference.chartRecords.isEmpty {
                                     RecentPriceChart(history: comparison.history, reference: comparison.reference,
@@ -282,10 +284,11 @@ struct PriceEditor<AdditionalContent: View>: View {
                         Button(role: .destructive) {
                             confirmingRecordDeletion = true
                         } label: {
-                            Text("この記録を削除する")
+                            Label("この記録を削除する", systemImage: "trash")
+                                .labelStyle(.titleAndIcon)
                                 .foregroundStyle(.red)
                                 .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -297,6 +300,8 @@ struct PriceEditor<AdditionalContent: View>: View {
                 }
             }
             .sokoneListBackground()
+            // メモ入力後は下にドラッグしてキーボードを閉じられる
+            .scrollDismissesKeyboard(.interactively)
             // 新しい記録と記録の編集では、ナビゲーションバーの下に追加の上余白を設けない
             .contentMargins(.top, isEstimate ? nil : 0, for: .scrollContent)
             .listSectionSpacing(isEstimate ? .default : .custom(8))
@@ -349,22 +354,17 @@ struct PriceEditor<AdditionalContent: View>: View {
     private var datePicker: some View {
         // 記録一覧と日付の書式を揃え、月日をアクセント色で表示する
         let dateText = RecordDateText(date: date, monthDayFont: .title3, secondaryFont: .footnote,
-                                      monthDayColor: .accentColor)
+                                      monthDayColor: colors.skyText)
         return Button {
             showingCalendar = true
         } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Text("日付").fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 8)
-                    dateText.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("日付")
-                    dateText.frame(maxWidth: .infinity, alignment: .trailing)
-                }
+            // 大きな文字では日付を次の行に送る
+            AZAdaptiveControlRow {
+                Text("日付").font(.body.weight(.medium))
+            } control: {
+                dateText
             }
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -383,11 +383,16 @@ struct PriceEditor<AdditionalContent: View>: View {
                     date = selected
                     showingCalendar = false
                 }
-                .frame(maxWidth: 350)
+                // 7列の幅を優先して左右の余白を抑える
+                .padding(.horizontal, 4)
+                .padding(.vertical, 8)
+                .background(colors.controlSurface, in: RoundedRectangle(cornerRadius: 18))
+                .frame(maxWidth: 380)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
             }
+            .sokoneCanvasBackground()
             .navigationTitle("日付")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -396,9 +401,17 @@ struct PriceEditor<AdditionalContent: View>: View {
                         Label("閉じる", systemImage: "chevron.down").labelStyle(.iconOnly)
                     }
                 }
+                // 過去の月を見ていても今日の日付を直接選べる
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("今日") {
+                        date = .now
+                        showingCalendar = false
+                    }
+                    .accessibilityHint("今日を選んで閉じます")
+                }
             }
         }
-        // 詰めた行間に合わせて、6週分が収まるシート高にする
+        // 6週分を確保し、大きな文字のときはスクロールでも選べるようにする
         .presentationDetents([.height(456), .large])
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
@@ -412,14 +425,17 @@ struct PriceEditor<AdditionalContent: View>: View {
             // 候補の集計結果をシートの表示要求に含め、初回から一覧に渡す
             storePickerRequest = StorePickerRequest(choices: loadStoreChoices() ?? [])
         } label: {
-            HStack(spacing: 5) {
-                Text("店舗").fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 8)
+            // 長い店舗名は日付と同じく2段にし、未選択でも操作できる色にする
+            AZAdaptiveControlRow {
+                Text("店舗").font(.body.weight(.medium))
+            } control: {
                 Text(verbatim: storeName)
-                    .foregroundStyle(store == nil ? Color.secondary : Color.accentColor)
-                    .oneLineName()
+                    .foregroundStyle(colors.skyText)
+                    .font(.body.weight(.medium))
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -444,10 +460,10 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     // 店舗の探し方と新規記録での初期選択を同じヘルプにまとめる
-    private var storeHelpText: LocalizedStringKey {
+    private var storeHelpText: LocalizedStringResource {
         """
         **店舗を探す・追加する**
-        検索欄に店名を入力して候補から選びます。新しく登録するには「＋」をタップして店舗名を入力し、保存します。登録済みの店舗は「編集」から変更できます。
+        店舗名や住所で検索し、候補から選びます。新しく登録するには「＋」をタップして店舗名を入力し、保存します。登録済みの店舗は「編集」から変更できます。
 
         **場所から店舗を選ぶ**
         位置情報を許可すると、新しい記録を開いたときに、近くの店舗が自動で選ばれます。許可はiOSの設定で変更できます。
@@ -486,42 +502,39 @@ struct PriceEditor<AdditionalContent: View>: View {
     }
 
     private func purchaseStatusRow(comparison: RecordComparison) -> some View {
-        HStack(spacing: 8) {
+        // 判定と購入状態は色だけに頼らず、文字と記号でも区別する
+        AZAdaptiveControlRow {
             if let verdict = comparison.reference.verdict(for: comparison.draft.price) {
                 let display = priceVerdict(verdict)
-                let isBuyTime = verdict == .buyTime
-                HStack(spacing: 3) {
-                    Image(systemName: "circle.fill").font(.caption2)
+                HStack(spacing: 5) {
+                    Image(systemName: display.symbol)
                         .foregroundStyle(display.color)
                         .accessibilityHidden(true)
-                    // 価格の推移と同じ「買いどき」の表記を使う
                     Text(display.title)
-                        .foregroundStyle(isBuyTime ? colors.buyTimeText : .primary)
-                        .oneLineName()
+                        .foregroundStyle(verdict == .buyTime ? colors.buyTimeText : Color.primary)
                 }
-                .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(isBuyTime ? colors.buyTimeBackground : .clear, in: Capsule())
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(display.background, in: Capsule())
             }
-            Spacer(minLength: 0)
+        } control: {
             Button {
                 wasPurchased.toggle()
             } label: {
-                // ラベルを固定し、右側の丸で購入の状態を示す
-                HStack(spacing: 6) {
-                    Text("買った").oneLineName()
+                // 未購入は青枠、購入済みは青い塗りと丸チェックで示す
+                HStack(spacing: 8) {
+                    Text("買った")
                     Image(systemName: wasPurchased ? "checkmark.circle.fill" : "circle")
-                        .font(.body)
+                        .font(.title3)
                         .accessibilityHidden(true)
                 }
-                .font(.footnote.weight(.semibold))
-                // 空丸でも操作できることが伝わるように、両方の状態で青を使う
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(wasPurchased ? colors.skyBackground : .clear, in: Capsule())
-                .overlay { Capsule().strokeBorder(Color.secondary.opacity(0.3)) }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(wasPurchased ? Color.white : colors.skyText)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(wasPurchased ? SokonePalette.actionBlue : colors.skyBackground, in: Capsule())
+                .overlay { Capsule().strokeBorder(wasPurchased ? Color.clear : colors.skyText.opacity(0.5)) }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -529,14 +542,16 @@ struct PriceEditor<AdditionalContent: View>: View {
             .accessibilityLabel("買った")
             .accessibilityValue(wasPurchased ? Text("オン") : Text("オフ"))
         }
+        .sensoryFeedback(.selection, trigger: wasPurchased)
     }
 
-    private func priceVerdict(_ verdict: PriceTrendReference.Verdict) -> (title: LocalizedStringKey, color: Color) {
-        // 価格の判定に応じて短い文言と色を表示する
+    // 買いどきはグラフと同じ緑、高値はオレンジで示す
+    private func priceVerdict(_ verdict: PriceTrendReference.Verdict)
+        -> (title: LocalizedStringKey, symbol: String, color: Color, background: Color) {
         switch verdict {
-        case .bottom: return ("底値だよ", .blue)
-        case .buyTime: return ("買いどき", colors.buyTimeText)
-        case .expensive: return ("高いよ", .orange)
+        case .bottom: return ("底値だよ", "arrow.down.to.line", colors.skyText, colors.skyBackground)
+        case .buyTime: return ("買いどき", "tag.fill", colors.buyTimeText, colors.buyTimeBackground)
+        case .expensive: return ("高いよ", "arrow.up.right", .orange, Color.orange.opacity(0.14))
         }
     }
 
@@ -547,7 +562,7 @@ struct PriceEditor<AdditionalContent: View>: View {
                                 paymentTotal: (try? calculation.get())?.total,
                                 paymentTitle: isEstimate ? "今日の価格（支払額）" : sheetTitle,
                                 sheetTitle: sheetTitle,
-                                amountFont: isEstimate ? .body : .title3.weight(.semibold),
+                                amountFont: isEstimate ? .body : .title2.bold(),
                                 // 店舗の測位と並行して価格を入力できるようにする
                                 opensAutomatically: recordsPurchase && record == nil && !hasPrice,
                                 onOpen: { openedPriceInput = true }) {
@@ -838,11 +853,14 @@ private struct RecordDateCalendar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    private var colors: SokonePalette { SokonePalette(colorScheme: colorScheme) }
     @State private var firstWeekday = Calendar.autoupdatingCurrent.firstWeekday
     @State private var visibleMonth: Date
     @State private var choosingMonth = false
     @State private var monthSlideEdge: Edge = .trailing
-    @ScaledMetric(relativeTo: .body) private var dayHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .body) private var scaledDayHeight: CGFloat = 44
+    private var dayHeight: CGFloat { max(44, scaledDayHeight) }
 
     init(date: Date, locale: Locale, onSelect: @escaping (Date) -> Void) {
         self.date = date
@@ -877,6 +895,8 @@ private struct RecordDateCalendar: View {
                 monthChoices
             } else {
                 weekdayHeader
+                    .padding(.vertical, 3)
+                    .background(colors.skyBackground, in: RoundedRectangle(cornerRadius: 9))
                 ZStack(alignment: .top) {
                     dayGrid
                         .id(visibleMonth)
@@ -924,8 +944,8 @@ private struct RecordDateCalendar: View {
     private func weekdayColor(for index: Int) -> Color {
         switch index {
         case 0: .red
-        case 6: .blue
-        default: .secondary
+        case 6: colors.skyText
+        default: .primary
         }
     }
 
@@ -956,11 +976,12 @@ private struct RecordDateCalendar: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(visibleMonth.formatted(choosingMonth ? format.year() : format.year().month(.wide)))
-                        .fontWeight(.semibold)
+                        .font(.headline).oneLineName()
                     Image(systemName: choosingMonth ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
                 }
+                .foregroundStyle(colors.skyText)
+                .padding(.horizontal, 10)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -969,22 +990,13 @@ private struct RecordDateCalendar: View {
 
             Spacer(minLength: 8)
 
-            monthNavigationButton(-1, icon: "chevron.backward", label: choosingMonth ? Text("前年") : Text("前月"))
-            monthNavigationButton(1, icon: "chevron.forward", label: choosingMonth ? Text("翌年") : Text("翌月"))
+            SheetStepButton(forward: false, label: choosingMonth ? Text("前年") : Text("前月")) {
+                moveCalendar(by: -1)
+            }
+            SheetStepButton(forward: true, label: choosingMonth ? Text("翌年") : Text("翌月")) {
+                moveCalendar(by: 1)
+            }
         }
-    }
-
-    private func monthNavigationButton(_ offset: Int, icon: String, label: Text) -> some View {
-        Button {
-            moveCalendar(by: offset)
-        } label: {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     // スワイプと矢印で同じ月送りを使い、月選択中の矢印は年を切り替える
@@ -1004,15 +1016,22 @@ private struct RecordDateCalendar: View {
             ForEach(1...12, id: \.self) { month in
                 let components = DateComponents(era: year.era, year: year.year, month: month, day: 1)
                 if let target = calendar.date(from: components) {
+                    // 月一覧では、現在表示している月を強調する
+                    let visible = calendar.isDate(target, equalTo: visibleMonth, toGranularity: .month)
                     Button {
                         visibleMonth = target
                         choosingMonth = false
                     } label: {
                         Text(target.formatted(format.month(.abbreviated)))
-                            .frame(maxWidth: .infinity, minHeight: max(44, dayHeight))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(visible ? Color.white : colors.skyText)
+                            .frame(maxWidth: .infinity, minHeight: dayHeight)
+                            .background(visible ? SokonePalette.actionBlue : colors.skyBackground,
+                                        in: RoundedRectangle(cornerRadius: 12))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(visible ? .isSelected : [])
                 }
             }
         }
@@ -1021,8 +1040,9 @@ private struct RecordDateCalendar: View {
     private func dayButton(_ day: Date) -> some View {
         let selected = calendar.isDate(day, inSameDayAs: date)
         let inMonth = calendar.isDate(day, equalTo: visibleMonth, toGranularity: .month)
-        let highlighted = selected || (inMonth && calendar.isDateInToday(day))
-        let color: Color = highlighted ? .accentColor : (inMonth ? .primary : .secondary)
+        // 選択日は塗りつぶし、今日が別の日なら輪郭で示す
+        let today = calendar.isDateInToday(day)
+        let color: Color = selected ? .white : (today ? colors.skyText : (inMonth ? .primary : .secondary))
         // セルは太字の数字だけにし、読み上げでは年月日と曜日を伝える
         let dayNumber = calendar.component(.day, from: day)
         return Button {
@@ -1036,13 +1056,16 @@ private struct RecordDateCalendar: View {
                 .frame(maxWidth: .infinity, minHeight: dayHeight)
                 .background {
                     if selected {
-                        Circle().inset(by: 4).fill(Color.accentColor.opacity(0.14))
+                        Circle().inset(by: 2).fill(SokonePalette.actionBlue)
+                    } else if today {
+                        Circle().inset(by: 2).stroke(colors.skyText, lineWidth: 1.5)
                     }
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(day.formatted(format.year().month(.wide).day().weekday(.wide)))
+        .accessibilityValue(today ? Text("今日") : Text(""))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

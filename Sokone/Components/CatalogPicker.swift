@@ -63,7 +63,7 @@ struct CatalogPicker<Editor: View>: View {
     private let fixedChoice: CatalogChoice?
     var selected: UUID?
     private let selectionNote: LocalizedStringKey?
-    private let helpText: LocalizedStringKey?
+    private let helpText: LocalizedStringResource?
     private let isManagingInParent: Bool
     let onSelect: (UUID) -> Void
     let checkAddition: () throws -> Void
@@ -71,6 +71,7 @@ struct CatalogPicker<Editor: View>: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var capsuleHeight: CGFloat = 32
     @State private var search = ""
@@ -84,7 +85,7 @@ struct CatalogPicker<Editor: View>: View {
     init(title: String, choices: [CatalogChoice], reloadChoices: @escaping () -> [CatalogChoice]?,
          fixedChoice: CatalogChoice? = nil,
          selected: UUID? = nil, selectionNote: LocalizedStringKey? = nil,
-         helpText: LocalizedStringKey? = nil, isManagingInParent: Bool = false,
+         helpText: LocalizedStringResource? = nil, isManagingInParent: Bool = false,
          onSelect: @escaping (UUID) -> Void,
          checkAddition: @escaping () throws -> Void,
          @ViewBuilder editor: @escaping (CatalogEditRequest) -> Editor) {
@@ -145,8 +146,10 @@ struct CatalogPicker<Editor: View>: View {
         let visible = matchingChoices(in: available)
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                // 商品一覧と同じ背景で、検索と追加をひとまとめにする
                 searchBar
-                Divider()
+                    .padding(6)
+                    .background(SokonePalette(colorScheme: colorScheme).skyBackground, in: RoundedRectangle(cornerRadius: 24))
                 candidateContent(visible, in: available)
             }
             .padding(.horizontal, 16)
@@ -163,6 +166,7 @@ struct CatalogPicker<Editor: View>: View {
             if path.isEmpty, !focused { sheetHeight.fitList() }
         }
         .scrollDismissesKeyboard(.interactively)
+        .sokoneCanvasBackground()
         .navigationTitle(LocalizedStringKey(title))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -179,7 +183,7 @@ struct CatalogPicker<Editor: View>: View {
                     Button { open(.help) } label: {
                         Image(systemName: "questionmark.circle")
                             .foregroundStyle(.secondary)
-                            .frame(width: 32, height: 44)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -262,7 +266,7 @@ struct CatalogPicker<Editor: View>: View {
                             Button { showingManagementHelp = true } label: {
                                 Image(systemName: "questionmark.circle")
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 44)
+                                    .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -292,7 +296,7 @@ struct CatalogPicker<Editor: View>: View {
 
     private var searchBar: some View {
         // 商品・タグと同じ検索欄を使い、Enterによる既存候補の選択は引き継ぐ
-        CatalogSearchBar(text: $search, focused: $searchFocused, searchLabel: "\(title)を探して無ければ追加",
+        CatalogSearchBar(text: $search, focused: $searchFocused, searchLabel: "店舗名・住所で検索",
                          addLabel: "\(title)を追加", onSubmit: submit, onAdd: openAddition)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
@@ -340,7 +344,7 @@ struct CatalogPicker<Editor: View>: View {
                              alignment: .leading) {
                     ForEach(visible) { choice in
                         CatalogCapsule(title: choice.label(in: available), selected: choice.id == selected,
-                                       minHeight: CompactCatalogSpacing.minimumHeight) {
+                                       minHeight: CompactCatalogSpacing.minimumHeight, showsCheck: true) {
                             searchFocused = false
                             onSelect(choice.id)
                         }
@@ -376,20 +380,8 @@ struct CatalogPicker<Editor: View>: View {
             }
             ForEach(visibleChoices) { choice in
                 NavigationLink(value: Destination.edit(choice.id)) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(choice.name).foregroundStyle(.primary).oneLineName()
-                            if !choice.detail.isEmpty { Text(choice.detail).font(.footnote).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        Text("\(choice.productCount)")
-                            .monospacedDigit().foregroundStyle(.secondary)
-                            .accessibilityLabel("\(choice.productCount)件の商品")
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 48)
-                    .contentShape(Rectangle())
+                    // タグと同じ表示で、記録数ではなく商品数を示す
+                    CatalogManagementLabel(name: choice.name, detail: choice.detail, productCount: choice.productCount)
                 }
                 .buttonStyle(.plain)
                 if choice.id != visibleChoices.last?.id { Divider() }
@@ -399,6 +391,7 @@ struct CatalogPicker<Editor: View>: View {
                 NavigationLink(value: Destination.archive) {
                     HStack {
                         Label("アーカイブ", systemImage: "archivebox")
+                            .foregroundStyle(SokonePalette(colorScheme: colorScheme).skyText)
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
@@ -473,7 +466,8 @@ struct CatalogSheetHeight {
 enum CompactCatalogSpacing {
     static let horizontal: CGFloat = 4
     static let vertical: CGFloat = 0
-    static let minimumHeight: CGFloat = 40
+    // 店舗とタグは見た目より広い範囲をタップできるようにする
+    static let minimumHeight: CGFloat = 44
 }
 
 // 商品・店舗の選択と商品タグの選択で同じカプセルを使う
@@ -487,6 +481,7 @@ struct CatalogCapsule: View {
     var muted = false
     var minHeight: CGFloat = 44
     var style: Style = .standard
+    var showsCheck = false
     var horizontalInset: CGFloat = 12
     var verticalInset: CGFloat = 6
     var textFont: Font = .subheadline
@@ -525,5 +520,18 @@ struct CatalogCapsule: View {
             .padding(.vertical, verticalInset)
             .background(fill, in: Capsule())
             .overlay { Capsule().strokeBorder(border.opacity(selected ? 0.85 : 0.42), lineWidth: selected ? 1.5 : 1) }
+            .overlay(alignment: .topTrailing) {
+                // 選択でカプセルの幅や折り返し位置を変えずに丸チェックを添える
+                if showsCheck && selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, SokonePalette.actionBlue)
+                        .background(.white, in: Circle())
+                        .offset(x: 2, y: -3)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }

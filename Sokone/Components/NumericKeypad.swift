@@ -5,7 +5,6 @@ import SwiftUI
 enum NumericKeypadKey: Hashable {
     case digit(Int)
     case delete
-    case next
     /// 桁移動などの補助キー
     case auxiliary(String)
     /// 符号の反転
@@ -18,8 +17,8 @@ enum NumericKeypadTrailingKey {
     case auxiliary(title: String, disabled: Bool)
     /// 符号の反転
     case sign
-    /// 次の入力欄へ進む
-    case next(disabled: Bool)
+    // どの入力欄からも価格シートを閉じられるようにする
+    case done(disabled: Bool, action: () -> Void)
 }
 
 /// 3×3 + 最終行のテンキー。最終行は用途に応じて差し替える
@@ -91,7 +90,7 @@ struct NumericKeypad: View {
             // 価格入力の編集キーを数字と同じ列に揃える
             if let onClear {
                 HStack(spacing: spacing) {
-                    KeypadAuxiliarySymbolButton(systemImage: "minus.circle", compact: compact, height: assignedKeyHeight, action: onClear)
+                    KeypadAuxiliaryButton(label: "C", compact: compact, height: assignedKeyHeight, action: onClear)
                         .accessibilityLabel("消去")
                     if let decimalKeyEnabled {
                         KeypadDigitButton(label: ".", compact: compact, height: assignedKeyHeight) { onKey(.auxiliary(".")) }
@@ -115,7 +114,7 @@ struct NumericKeypad: View {
                 }
             }
 
-            // 価格シートでは左から0、補助キー、「次へ」の順に並べる
+            // 価格シートでは左から0、補助キー、「完了」の順に並べる
             HStack(spacing: spacing) {
                 if decimalKeyEnabled == nil {
                     KeypadDeleteButton(compact: compact, height: assignedKeyHeight) { onKey(.delete) }
@@ -138,10 +137,21 @@ struct NumericKeypad: View {
                         onKey(.toggleSign)
                     }
                     .accessibilityLabel("符号を反転")
-                case .next(let disabled):
-                    KeypadAuxiliaryButton(label: "次へ", systemImage: "arrow.down.circle",
-                                          compact: compact, height: assignedKeyHeight) { onKey(.next) }
-                        .disabled(disabled)
+                case .done(let disabled, let action):
+                    // 確定だけは指を離したときに実行し、押し間違いを取り消せるようにする
+                    Button(action: action) {
+                        Text("完了")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .keypadFrame(minHeight: keyHeight, height: assignedKeyHeight)
+                            // 記録追加と同じ青で確定操作を示す
+                            .background(SokonePalette.actionBlue,
+                                        in: RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(disabled ? 0.45 : 1)
+                    .disabled(disabled)
                 case nil:
                     Color.clear
                         .frame(maxWidth: .infinity, minHeight: keyHeight)
@@ -214,7 +224,8 @@ private struct KeypadDigitButton: View {
     @ScaledMetric(relativeTo: .title2) private var scaledCompactHeight: CGFloat = 52
 
     private var minHeight: CGFloat { compact ? scaledCompactHeight : scaledHeight }
-    private var font: Font { compact ? .title2.weight(.medium) : .title.weight(.medium) }
+    // キーの高さに収まる範囲で数字を大きく表示する
+    private var font: Font { compact ? .title.weight(.medium) : .largeTitle.weight(.medium) }
 
     var body: some View {
         Text(label)
@@ -232,7 +243,6 @@ private struct KeypadDigitButton: View {
 
 private struct KeypadAuxiliaryButton: View {
     let label: String
-    var systemImage: String? = nil
     let compact: Bool
     let height: CGFloat?
     let action: () -> Void
@@ -246,26 +256,15 @@ private struct KeypadAuxiliaryButton: View {
     private var font: Font { compact ? .title3.weight(.medium) : .title2.weight(.medium) }
 
     var body: some View {
-        Group {
-            if let systemImage {
-                // 次へキーは丸付きの下矢印の右に、小さく名前を置く
-                HStack(spacing: 5) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: min(24, (height ?? minHeight) * 0.48), weight: .medium))
-                    Text(label).font(.caption.weight(.medium))
-                }
-            } else {
-                Text(label).font(font)
-            }
-        }
-        .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
-        .keypadFrame(minHeight: minHeight, height: height)
-        .background(Color(.quaternarySystemFill))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .keypadPress(action: action)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(label)
+        Text(label)
+            .font(font)
+            .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
+            .keypadFrame(minHeight: minHeight, height: height)
+            .background(Color(.quaternarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .keypadPress(action: action)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
     }
 }
 
